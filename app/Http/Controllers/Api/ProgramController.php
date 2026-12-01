@@ -1,0 +1,260 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\ProgramEntry;
+use App\Models\ProgramOccurrence;
+use App\Models\ProgramSlot;
+use App\Models\User;
+use App\Services\ProgramTasks;
+use App\Services\RolePermissions;
+use App\Services\TaskSchedule;
+use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * «الشبكة البرامجية»: the week (Saturday → Friday) of each member's activities in the day's time slots.
+ * With «program.view» the whole team; without it, one's own day only.
+ */
+class ProgramController extends Controller
+{
+    /**
+     * The week of the day asked (from its Saturday): the slots, the members, the activities — each weekly one on its
+     * day of this week (unless deleted for that time).
+     */
+    public function week(Request $request)
+    {
+        $date = Carbon::parse($request->validate(['date' => 'required|date'])['date']);
+        $from = $date->copy()->subDays(($date->dayOfWeek + 1) % 7)->startOfDay();
+        $to = $from->copy()->addDays(6);
+        $me = $request->user();
+        $all = RolePermissions::can($me, 'program', 'view');
+        TaskSchedule::generateDue();
+
+        $members = User::where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
+            ->when(!$all, fn ($q) => $q->whereKey($me->id))
+            ->orderBy('id')
+            ->get(['id', 'first_name', 'last_name', 'position', 'photo']);
+
+        return response()->json([
+            'from' => $from->toDateString(),
+            'to' => $to->toDateString(),
+            'today' => TaskSchedule::localNow()->toDateString(),
+            'all' => $all,
+            'slots' => $this->slots(),
+            'members' => $members->map(fn (User $u) => [
+                'id' => $u->id, 'name' => $u->name, 'position' => $u->position, 'photo' => $u->photo,
+            ]),
+            'entries' => $this->between($from, $to, $all ? null : $me->id),
+        ]);
+    }
+
+    /** One's own activities of a day (the publishing reminders) */
+    public function mine(Request $request)
+    {
+        $date = Carbon::parse($request->validate(['date' => 'nullable|date'])['date'] ?? TaskSchedule::localNow()->toDateString())->startOfDay();
+
+        return response()->json([
+            'date' => $date->toDateString(),
+            'slots' => $this->slots(),
+            'entries' => $this->between($date, $date, $request->user()->id),
+        ]);
+    }
+
+    /** A new weekly activity: from its day on, every week */
+    public function storeEntry(Request $request)
+    {
+        $this->allow($request, 'add');
+        $data = $this->validatedEntry($request);
+        $entry = DB::transaction(function () use ($data, $request) {
+            $entry = ProgramEntry::create($data + ['type' => 'other', 'created_by' => $request->user()->id]);
+            ProgramTasks::ensureAhead($entry->load('occurrences'));
+
+            return $entry;
+        });
+
+        return response()->json(['data' => $this->present($entry->fresh(), $entry->date)], 201);
+    }
+
+    /**
+     * Edited, moved (another member / slot / day) or stretched over more slots: every week. «occurrence» is the day it
+     * was seen on; moved to another «date», all its days move by as many days.
+     */
+    public function updateEntry(Request $request)
+    {
+        $this->allow($request, 'edit');
+        $entry = ProgramEntry::findOrFail($request->validate(['id' => 'required|integer'])['id']);
+        $seen = Carbon::parse($request->validate(['occurrence' => 'nullable|date'])['occurrence'] ?? $entry->date->toDateString())->startOfDay();
+        $data = $this->validatedEntry($request, true);
+        $shift = isset($data['date']) ? (int) $seen->diffInDays(Carbon::parse($data['date'])->startOfDay(), false) : 0;
+        unset($data['date']);
+
+        DB::transaction(function () use ($entry, $data, $shift) {
+            if ($shift !== 0) {
+                $data['date'] = $entry->date->copy()->addDays($shift)->toDateString();
+                if ($entry->until) {
+                    $data['until'] = $entry->until->copy()->addDays($shift)->toDateString();
+                }
+                // Its own days move with it (one by one, from the far end: never two on one day)
+                $entry->occurrences()->orderBy('date', $shift > 0 ? 'desc' : 'asc')->get()
+                    ->each(fn (ProgramOccurrence $o) => $o->update(['date' => $o->date->copy()->addDays($shift)->toDateString()]));
+            }
+            $entry->update($data);
+            ProgramTasks::resync($entry->fresh());
+        });
+
+        return response()->json(['data' => $this->present($entry->fresh(), $seen->copy()->addDays($shift))]);
+    }
+
+    /** Deleted on the day seen only («one»), or for good from that day on («all»: the weeks before are kept) */
+    public function destroyEntry(Request $request)
+    {
+        $this->allow($request, 'delete');
+        $data = $request->validate([
+            'id' => 'required|integer',
+            'date' => 'nullable|date',
+            'scope' => 'nullable|in:one,all',
+        ]);
+        $entry = ProgramEntry::findOrFail($data['id']);
+        $day = Carbon::parse($data['date'] ?? $entry->date->toDateString())->startOfDay();
+
+        DB::transaction(function () use ($entry, $day, $data) {
+            if (($data['scope'] ?? 'all') === 'one') {
+                ProgramTasks::forgetDay($entry, $day);
+                ProgramOccurrence::updateOrCreate(['entry_id' => $entry->id, 'date' => $day->toDateString()], ['skipped' => true]);
+
+                return;
+            }
+            if ($day->lte($entry->date)) {
+                ProgramTasks::forgetFrom($entry);
+                $entry->delete();
+
+                return;
+            }
+            ProgramTasks::forgetFrom($entry, $day);
+            $entry->occurrences()->whereDate('date', '>=', $day->toDateString())->delete();
+            $entry->update(['until' => $day->copy()->subDay()->toDateString()]);
+        });
+
+        return response()->json(['message' => 'تم الحذف']);
+    }
+
+    /** The day's slots, as listed (each kept by its id, new ones added, missing ones removed with their activities) */
+    public function saveSlots(Request $request)
+    {
+        $this->allow($request, 'slots');
+        $data = $request->validate([
+            'slots' => 'required|array|min:1|max:24',
+            'slots.*.id' => 'nullable|integer',
+            // A slot is its start and end only (its name: its start)
+            'slots.*.label' => 'nullable|string|max:20',
+            'slots.*.start_time' => 'required|date_format:H:i',
+            'slots.*.end_time' => 'required|date_format:H:i',
+        ], [
+            'slots.required' => 'أضف فترة واحدة على الأقل',
+            'slots.*.start_time.date_format' => 'وقت البداية غير صحيح',
+            'slots.*.end_time.date_format' => 'وقت النهاية غير صحيح',
+        ]);
+        foreach ($data['slots'] as $s) {
+            if ($s['end_time'] <= $s['start_time']) {
+                return response()->json(['message' => "الفترة {$s['start_time']}: النهاية بعد البداية"], 422);
+            }
+        }
+        DB::transaction(function () use ($data) {
+            $kept = [];
+            foreach (array_values($data['slots']) as $i => $s) {
+                $slot = !empty($s['id']) ? ProgramSlot::find($s['id']) : null;
+                $fields = ['label' => $s['start_time'], 'start_time' => $s['start_time'], 'end_time' => $s['end_time'], 'position' => $i];
+                $slot ? $slot->update($fields) : $slot = ProgramSlot::create($fields);
+                $kept[] = $slot->id;
+            }
+            ProgramEntry::whereNotIn('slot_id', $kept)->get()->each(fn (ProgramEntry $e) => ProgramTasks::forgetFrom($e));
+            ProgramSlot::whereNotIn('id', $kept)->delete();
+            // The activities' tasks follow the new times
+            ProgramEntry::whereIn('slot_id', $kept)
+                ->where(fn ($q) => $q->whereNull('until')->orWhere('until', '>=', TaskSchedule::localNow()->toDateString()))
+                ->get()->each(fn (ProgramEntry $e) => ProgramTasks::resync($e));
+        });
+
+        return response()->json(['slots' => $this->slots()]);
+    }
+
+    // ── Helpers ──
+
+    private function allow(Request $request, string $action): void
+    {
+        abort_unless(RolePermissions::can($request->user(), 'program', $action), 403, 'ليست لديك صلاحية');
+    }
+
+    private function validatedEntry(Request $request, bool $editing = false): array
+    {
+        $req = $editing ? 'sometimes|required' : 'required';
+
+        return $request->validate([
+            'date' => "{$req}|date",
+            'user_id' => "{$req}|integer|exists:users,id",
+            'slot_id' => "{$req}|integer|exists:program_slots,id",
+            'span' => 'sometimes|integer|min:1|max:24',
+            // The add window asks only for the title (its type: «other»)
+            'type' => 'sometimes|in:' . implode(',', ProgramEntry::TYPES),
+            'title' => "{$req}|string|max:150",
+            // Its task: the alert (minutes from the activity's start, up to a month before) and its nature
+            'alert_offset' => 'sometimes|integer|between:-43200,1440',
+            'nature' => 'sometimes|in:internal,external,call',
+        ], [
+            'user_id.required' => 'اختر العضو',
+            'slot_id.required' => 'اختر الفترة',
+            'title.required' => 'اكتب عنوان النشاط',
+        ]);
+    }
+
+    private function slots()
+    {
+        return ProgramSlot::orderBy('position')->orderBy('id')->get(['id', 'label', 'start_time', 'end_time']);
+    }
+
+    /**
+     * The activities happening from $from to $to (a week, or a day): each weekly one on its day there, unless deleted
+     * for that time; with that day's task status.
+     */
+    private function between(Carbon $from, Carbon $to, ?int $userId)
+    {
+        $entries = ProgramEntry::query()
+            ->where('date', '<=', $to->toDateString())
+            ->where(fn ($q) => $q->whereNull('until')->orWhere('until', '>=', $from->toDateString()))
+            ->when($userId, fn ($q) => $q->where('user_id', $userId))
+            ->with(['occurrences' => fn ($q) => $q->whereBetween('date', [$from->toDateString(), $to->toDateString()])->with('task:id,status')])
+            ->orderBy('id')->get();
+
+        $list = [];
+        foreach ($entries as $e) {
+            for ($day = $from->copy(); $day->lte($to); $day->addDay()) {
+                if (!$e->runsOn($day)) {
+                    continue;
+                }
+                $occ = $e->occurrences->first(fn ($o) => $o->date->toDateString() === $day->toDateString());
+                if ($occ?->skipped) {
+                    continue;
+                }
+                $list[] = $this->present($e, $day->copy(), $occ);
+            }
+        }
+
+        return $list;
+    }
+
+    /** One day of an activity, as the page shows it */
+    private function present(ProgramEntry $e, Carbon $day, ?ProgramOccurrence $occ = null): array
+    {
+        $occ ??= $e->occurrences()->whereDate('date', $day->toDateString())->with('task:id,status')->first();
+
+        return [
+            'id' => $e->id, 'date' => $day->toDateString(), 'user_id' => $e->user_id, 'slot_id' => $e->slot_id,
+            'span' => $e->span, 'type' => $e->type, 'title' => $e->title,
+            'alert_offset' => $e->alert_offset, 'nature' => $e->nature,
+            'task_id' => $occ?->task_id, 'task_status' => $occ?->task?->status,
+        ];
+    }
+}

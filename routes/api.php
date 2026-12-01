@@ -1,8 +1,70 @@
 <?php
 
-use Illuminate\Http\Request;
+use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\RoleController;
+use App\Http\Controllers\Api\RoleSectionController;
+use App\Http\Controllers\Api\TaskController;
+use App\Http\Controllers\Api\ProgramController;
+use App\Http\Controllers\Api\UserController;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/user', function (Request $request) {
-    return $request->user();
-})->middleware('auth:sanctum');
+Route::post('/login', [AuthController::class, 'login']);
+
+// "Has anything changed?": one number read from a file, no login check (nothing private in it); the lists reload when it moves
+Route::get('/alerts/version', fn () => response()->json(['version' => \App\Services\AlertsVersion::current()]));
+
+// One task's conversation: "has it changed?" (an open chat asks every few seconds; nothing private in it)
+Route::get('/tasks/chat-version', [TaskController::class, 'chatVersion']);
+
+Route::middleware('auth:sanctum')->group(function () {
+    // «الشبكة البرامجية»: the week's grid, one's own day, the activities, the slots
+    Route::get('/program/week', [ProgramController::class, 'week']);
+    Route::get('/program/mine', [ProgramController::class, 'mine']);
+    Route::post('/program/entries/create', [ProgramController::class, 'storeEntry']);
+    Route::post('/program/entries/update', [ProgramController::class, 'updateEntry']);
+    Route::post('/program/entries/delete', [ProgramController::class, 'destroyEntry']);
+    Route::post('/program/slots', [ProgramController::class, 'saveSlots']);
+
+    // Tasks (OEO's home page) and appointments: the member's own (and the conversation), the management's
+    Route::get('/tasks/mine', [TaskController::class, 'mine']);
+    Route::get('/tasks', [TaskController::class, 'index']);
+    Route::get('/tasks/templates', [TaskController::class, 'templates']);
+    Route::get('/tasks/upcoming', [TaskController::class, 'upcoming']);
+    Route::get('/tasks/users', [TaskController::class, 'users']);
+    Route::post('/tasks/create', [TaskController::class, 'store']);
+    Route::post('/tasks/update', [TaskController::class, 'update']);
+    Route::post('/tasks/status', [TaskController::class, 'status']);
+    Route::post('/tasks/templates/toggle', [TaskController::class, 'toggle']);
+    Route::post('/tasks/delete', [TaskController::class, 'destroy']);
+    Route::post('/tasks/delete-many', [TaskController::class, 'destroyMany']);
+    Route::post('/tasks/seen', [TaskController::class, 'seen']);
+    Route::get('/tasks/messages', [TaskController::class, 'messages']);
+    Route::post('/tasks/messages/send', [TaskController::class, 'send']);
+
+    Route::get('/user', [AuthController::class, 'user']);
+    Route::post('/logout', [AuthController::class, 'logout']);
+
+    // Roles
+    Route::get('/roles', [RoleController::class, 'index']);
+    Route::post('/roles/create', [RoleController::class, 'store']);
+    Route::post('/roles/show', [RoleController::class, 'show']);
+    Route::post('/roles/update', [RoleController::class, 'update']);
+    Route::post('/roles/delete', [RoleController::class, 'destroy']);
+    // The roles page's sections
+    Route::get('/role-sections', [RoleSectionController::class, 'index']);
+    Route::post('/role-sections/create', [RoleSectionController::class, 'store']);
+    Route::post('/role-sections/update', [RoleSectionController::class, 'update']);
+    Route::post('/role-sections/delete', [RoleSectionController::class, 'destroy']);
+    Route::post('/role-sections/move', [RoleSectionController::class, 'move']);
+
+    // Users: the members and their accounts (one table)
+    Route::get('/users', [UserController::class, 'index']);
+    Route::post('/users/create', [UserController::class, 'store']);
+    Route::post('/users/show', [UserController::class, 'show']);
+    Route::post('/users/update', [UserController::class, 'update']);
+    Route::post('/users/password', [UserController::class, 'password']);
+    Route::post('/users/password/generate', [UserController::class, 'generatePassword']);
+    Route::post('/users/permissions', [UserController::class, 'permissions']);
+    Route::post('/users/delete', [UserController::class, 'destroy']);
+
+});
