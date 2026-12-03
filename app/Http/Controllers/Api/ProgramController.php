@@ -8,6 +8,7 @@ use App\Models\ProgramOccurrence;
 use App\Models\ProgramSlot;
 use App\Models\User;
 use App\Services\ProgramTasks;
+use App\Services\Push;
 use App\Services\RolePermissions;
 use App\Services\TaskSchedule;
 use Illuminate\Http\Request;
@@ -74,6 +75,7 @@ class ProgramController extends Controller
 
             return $entry;
         });
+        $this->notify($entry, 'نشاط جديد في الشبكة البرامجية', $entry->date, $request);
 
         return response()->json(['data' => $this->present($entry->fresh(), $entry->date)], 201);
     }
@@ -101,9 +103,15 @@ class ProgramController extends Controller
                 $entry->occurrences()->orderBy('date', $shift > 0 ? 'desc' : 'asc')->get()
                     ->each(fn (ProgramOccurrence $o) => $o->update(['date' => $o->date->copy()->addDays($shift)->toDateString()]));
             }
+            $before = $entry->user_id;
             $entry->update($data);
             ProgramTasks::resync($entry->fresh());
+            // Given to another member: the one who had it is told too
+            if ($before !== $entry->user_id) {
+                Push::send($before, 'نُقل نشاطك إلى عضو آخر', $entry->name(), ['link' => '/program'], request()->user()->id);
+            }
         });
+        $this->notify($entry->fresh(), 'تغيّر نشاط في الشبكة البرامجية', $seen->copy()->addDays($shift), $request);
 
         return response()->json(['data' => $this->present($entry->fresh(), $seen->copy()->addDays($shift))]);
     }
@@ -119,6 +127,7 @@ class ProgramController extends Controller
         ]);
         $entry = ProgramEntry::findOrFail($data['id']);
         $day = Carbon::parse($data['date'] ?? $entry->date->toDateString())->startOfDay();
+        $this->notify($entry, ($data['scope'] ?? 'all') === 'one' ? 'أُلغي نشاط هذا اليوم' : 'حُذف نشاط من الشبكة البرامجية', $day, $request);
 
         DB::transaction(function () use ($entry, $day, $data) {
             if (($data['scope'] ?? 'all') === 'one') {
@@ -182,6 +191,17 @@ class ProgramController extends Controller
     }
 
     // ── Helpers ──
+
+    private const DAY_NAMES = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+
+    /** Its member is told (not who did it): «تصوير الموجز · الاثنين 07/12 · 10:30» */
+    private function notify(ProgramEntry $entry, string $title, \Carbon\CarbonInterface $day, Request $request): void
+    {
+        [$start] = ProgramTasks::times($entry, Carbon::parse($day->toDateString()));
+        $when = self::DAY_NAMES[$day->dayOfWeek] . ' ' . $day->format('d/m') . ' · ' . $start->format('H:i');
+        Push::send($entry->user_id, $title, $entry->name() . ' · ' . $when, ['link' => '/program?date=' . $day->toDateString()], $request->user()->id);
+    }
+
 
     private function allow(Request $request, string $action): void
     {

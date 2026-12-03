@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    // The Android app's notifications: the Firebase project's service account key (JSON), kept out of public/
+    'fcm' => [
+        'credentials' => env('FIREBASE_CREDENTIALS', storage_path('app/firebase.json')),
+    ],
+
 ];

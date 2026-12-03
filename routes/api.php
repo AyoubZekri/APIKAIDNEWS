@@ -17,6 +17,9 @@ Route::get('/alerts/version', fn () => response()->json(['version' => \App\Servi
 Route::get('/tasks/chat-version', [TaskController::class, 'chatVersion']);
 
 Route::middleware('auth:sanctum')->group(function () {
+    // The Android app's phone: its Firebase token (null: signed out, no more notifications)
+    Route::post('/me/push-token', [App\Http\Controllers\Api\PushTokenController::class, 'store']);
+
     // «الشبكة البرامجية»: the week's grid, one's own day, the activities, the slots
     Route::get('/program/week', [ProgramController::class, 'week']);
     Route::get('/program/mine', [ProgramController::class, 'mine']);

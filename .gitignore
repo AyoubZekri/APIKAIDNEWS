@@ -22,3 +22,7 @@
 Homestead.json
 Homestead.yaml
 Thumbs.db
+
+# Firebase service account keys (secrets, kept on the server only)
+/config/serviceAccount.json
+/storage/app/firebase.json

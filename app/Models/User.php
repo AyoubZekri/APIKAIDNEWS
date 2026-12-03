@@ -40,6 +40,8 @@ class User extends Authenticatable
         'password',
         'password_copy',
         'remember_token',
+        // The phone's Firebase token: never sent in an answer
+        'fcm_token',
     ];
 
     /** The full name, sent with every user */

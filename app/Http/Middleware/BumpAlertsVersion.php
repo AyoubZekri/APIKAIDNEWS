@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\Alerts\AlertPusher;
 use App\Services\AlertsVersion;
 use Closure;
 use Illuminate\Http\Request;
@@ -18,6 +19,8 @@ class BumpAlertsVersion
 
         if (!$request->isMethodSafe() && $response->getStatusCode() < 400) {
             AlertsVersion::bump();
+            // The alerts it causes go to the phones (Firebase) right after the answer
+            AlertPusher::afterSave($request);
         }
         AlertsVersion::reset();
 
