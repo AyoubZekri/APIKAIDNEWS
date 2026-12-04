@@ -19,8 +19,10 @@ class UserController extends Controller
     /** The three fixed documents, beside the other ones (member_documents) */
     private const FILES = ['national_id_document', 'medical_certificate', 'insurance_document'];
 
-    public function index()
+    public function index(Request $request)
     {
+        RolePermissions::require($request->user(), RolePermissions::SEE_USERS);
+
         return response()->json(
             User::with(['role:id,name,type', 'documents', 'addedBy:id,first_name,last_name'])->orderByDesc('id')->get()
         );
@@ -28,11 +30,14 @@ class UserController extends Controller
 
     public function show(Request $request)
     {
+        RolePermissions::require($request->user(), RolePermissions::SEE_USERS);
+
         return response()->json(User::with(['role', 'documents'])->findOrFail($request->id));
     }
 
     public function store(Request $request)
     {
+        RolePermissions::require($request->user(), [['members', 'add'], ['usersAndRoles', 'addUsers']]);
         $validated = $request->validate($this->rules(null));
         // Empty: a random one, shown once in the answer
         $plain = $validated['password'] ?? Str::password(10, symbols: false);
@@ -65,6 +70,7 @@ class UserController extends Controller
 
     public function update(Request $request)
     {
+        RolePermissions::require($request->user(), [['members', 'edit'], ['usersAndRoles', 'editUsers']]);
         $request->validate(['id' => 'required|exists:users,id']);
         $user = User::findOrFail($request->id);
 
@@ -107,6 +113,7 @@ class UserController extends Controller
 
     public function destroy(Request $request)
     {
+        RolePermissions::require($request->user(), [['members', 'delete'], ['usersAndRoles', 'deleteUsers']]);
         $user = User::with('documents')->findOrFail($request->id);
         if ((int) $user->id === (int) $request->user()->id) {
             return response()->json(['message' => 'لا يمكنك حذف حسابك الحالي'], 422);
