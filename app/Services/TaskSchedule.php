@@ -65,7 +65,8 @@ class TaskSchedule
         if (!$at) {
             return;
         }
-        Task::firstOrCreate(['template_id' => null, 'source_ref' => $ref, 'is_template' => false], [
+        // A deleted one counts as made (not made again)
+        Task::withTrashed()->firstOrCreate(['template_id' => null, 'source_ref' => $ref, 'is_template' => false], [
             'title' => $what,
             'kind' => 'scheduled',
             'nature' => self::AUTO_NATURE[$type],
@@ -266,7 +267,10 @@ class TaskSchedule
         $at = Carbon::parse($template->once_at->format('Y-m-d H:i:s'));
         $label = $at->format('Y/m/d H:i');
         // Its kind changed between the two: the same task, under its new kind
-        $task = Task::where('template_id', $template->id)->whereIn('source_ref', Task::DATED)->first();
+        $task = Task::withTrashed()->where('template_id', $template->id)->whereIn('source_ref', Task::DATED)->first();
+        if ($task?->trashed()) {
+            return; // deleted from the home page: not made again
+        }
         if (!$task) {
             self::spawn($template, $template->schedule, $at, $label);
 
@@ -284,7 +288,8 @@ class TaskSchedule
     /** One task per appointment and event / day */
     private static function spawn(Task $template, string $ref, ?Carbon $anchor, string $label): void
     {
-        Task::firstOrCreate(['template_id' => $template->id, 'source_ref' => $ref], [
+        // A deleted one counts as made (not made again)
+        Task::withTrashed()->firstOrCreate(['template_id' => $template->id, 'source_ref' => $ref], [
             'title' => $template->title,
             'details' => $template->details,
             'kind' => 'scheduled',

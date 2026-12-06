@@ -275,6 +275,8 @@ class ProgramController extends Controller
             'span' => $e->span, 'type' => $e->type, 'title' => $e->title,
             'alert_offset' => $e->alert_offset, 'nature' => $e->nature,
             'task_id' => $occ?->task_id, 'task_status' => $occ?->task?->status,
+            // Its task deleted from the home page (the activity stays): no reminder for that day
+            'task_deleted' => (bool) ($occ?->task_id && !$occ->task),
         ];
     }
 }

@@ -259,7 +259,8 @@ class TaskController extends Controller
     {
         $task = Task::findOrFail($request->validate(['id' => 'required|integer'])['id']);
         $this->allow($request, 'delete', $task->is_template ? 'appointments' : 'tasks');
-        $task->delete();
+        // An appointment: erased; a task: marked deleted (not made again by what made it)
+        $task->is_template ? $task->forceDelete() : $task->delete();
 
         return response()->json(['message' => 'تم الحذف']);
     }
@@ -270,7 +271,7 @@ class TaskController extends Controller
         $data = $request->validate(['ids' => 'required|array|min:1', 'ids.*' => 'integer', 'templates' => 'sometimes|boolean']);
         $templates = (bool) ($data['templates'] ?? false);
         $this->allow($request, 'delete', $templates ? 'appointments' : 'tasks');
-        $deleted = Task::where('is_template', $templates)->whereIn('id', $data['ids'])->get()->each->delete()->count();
+        $deleted = Task::where('is_template', $templates)->whereIn('id', $data['ids'])->get()->each(fn (Task $t) => $t->is_template ? $t->forceDelete() : $t->delete())->count();
 
         return response()->json(['message' => 'تم الحذف', 'deleted' => $deleted]);
     }

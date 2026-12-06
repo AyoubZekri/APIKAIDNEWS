@@ -64,7 +64,7 @@ class ProgramTasks
                 continue;
             }
             if ($occ->skipped || !$entry->runsOn($occ->date)) {
-                $occ->task->delete();
+                $occ->task->forceDelete();
                 continue;
             }
             $occ->task->update(self::fields($entry, $occ->date, $slots));
@@ -78,7 +78,7 @@ class ProgramTasks
         $occ = $entry->occurrences()->whereDate('date', $day->toDateString())->first();
         $task = $occ?->task_id ? Task::find($occ->task_id) : null;
         if ($task && $task->isOpen()) {
-            $task->delete();
+            $task->forceDelete();
         }
     }
 
@@ -90,7 +90,7 @@ class ProgramTasks
             ->with('task')->get()
             ->each(function (ProgramOccurrence $occ) {
                 if ($occ->task && $occ->task->isOpen()) {
-                    $occ->task->delete();
+                    $occ->task->forceDelete();
                 }
             });
     }

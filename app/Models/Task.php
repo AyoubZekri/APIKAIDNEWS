@@ -3,10 +3,18 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 /** A task given to one member, or an appointment (is_template) that creates tasks: on an event, or periodically */
 class Task extends Model
 {
+    /**
+     * Deleted from the home page: only marked (deleted_at), so what made it (the programme, a periodic appointment, a
+     * birthday) does not make it again. The appointments themselves (templates) and the tasks an activity's change
+     * replaces are erased for good (forceDelete).
+     */
+    use SoftDeletes;
+
     /** normal, urgent, a voice note (dictated with the microphone), or an appointment (scheduled) */
     public const KINDS = ['normal', 'urgent', 'voice', 'scheduled'];
     /** Given at once with no deadline: only what to do, who, and its nature */
