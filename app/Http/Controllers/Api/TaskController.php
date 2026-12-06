@@ -200,10 +200,23 @@ class TaskController extends Controller
             // Another member: it is new to them
             $fields += ['assignee_seen_at' => null, 'assignee_read_at' => null];
         }
+        // Other members added while editing: each gets their own copy (this one stays its member's)
+        $others = array_values(array_diff($this->assigneeIds($request, (int) $data['assignee_id']), [(int) $data['assignee_id']]));
+
         if ($task->is_template) {
             $task->update($fields + $this->templateFields($data));
             // A programme moved: its task follows (while not finished)
             TaskSchedule::spawnOnce($task->fresh());
+            foreach ($others as $id) {
+                $copy = $task->fresh()->replicate(['last_run_on']);
+                $copy->assignee_id = $id;
+                $copy->created_by = $request->user()->id;
+                $copy->save();
+                TaskSchedule::spawnOnce($copy);
+            }
+            if ($others && ($task->schedule === 'periodic' || $task->event_type === 'birthday')) {
+                TaskSchedule::generateDue(true);
+            }
 
             return response()->json(['data' => $this->presentTemplate($task->fresh(['assignee', 'creator'])->loadCount(['children as tasks_count']))]);
         }
@@ -216,8 +229,22 @@ class TaskController extends Controller
         $task->update($fields);
         $this->saveAudio($request, $task);
         // Given to another member: told now (an appointment's task, once its alert time came)
-        if ($reassigned && ($task->kind !== 'scheduled' || !$task->alert_at || $task->alert_at->lte(TaskSchedule::localNow()))) {
+        $due = fn (Task $t) => $t->kind !== 'scheduled' || !$t->alert_at || $t->alert_at->lte(TaskSchedule::localNow());
+        if ($reassigned && $due($task)) {
             $this->pushGiven($task, $request);
+        }
+        // The other members: a new copy each (new to them, its own status and conversation, not tied to what made this one)
+        $task->refresh();
+        foreach ($others as $id) {
+            $copy = $task->replicate(['assignee_seen_at', 'assignee_read_at', 'managers_read_at', 'pushed_at', 'done_at', 'template_id', 'source_ref', 'audio_path']);
+            $copy->assignee_id = $id;
+            $copy->status = 'new';
+            $copy->created_by = $request->user()->id;
+            $copy->save();
+            $this->copyAudio($task, $copy);
+            if ($due($copy)) {
+                $this->pushGiven($copy, $request);
+            }
         }
 
         return response()->json(['data' => $this->present($this->tasks()->find($task->id))]);
