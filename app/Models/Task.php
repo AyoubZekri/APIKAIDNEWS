@@ -54,6 +54,53 @@ class Task extends Model
     {
         // A voice note's recording goes with it
         static::deleting(fn (Task $task) => $task->forgetAudio());
+        // Its member set by itself (the programme, an appointment's task, a single member): its members follow — the
+        // only one when it had at most one, added to the others when it already had several
+        static::saved(function (Task $task) {
+            if (!$task->assignee_id || (!$task->wasRecentlyCreated && !$task->wasChanged('assignee_id'))) {
+                return;
+            }
+            $ids = $task->members()->pluck('users.id')->map(fn ($id) => (int) $id)->all();
+            if (in_array((int) $task->assignee_id, $ids, true)) {
+                return;
+            }
+            count($ids) <= 1 ? $task->members()->sync([(int) $task->assignee_id]) : $task->members()->attach((int) $task->assignee_id);
+        });
+    }
+
+    /** Every member it is given to (one task for all of them), with when each opened it and read its conversation */
+    public function members()
+    {
+        return $this->belongsToMany(User::class, 'task_assignees')->withPivot(['seen_at', 'read_at'])->withTimestamps();
+    }
+
+    /**
+     * Given to these members (the first one is assignee_id): the ones still there keep when they opened and read it.
+     * Returns the members added.
+     */
+    public function setMembers(array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+        if (!$ids) {
+            return [];
+        }
+        $before = $this->members()->pluck('users.id')->map(fn ($id) => (int) $id)->all();
+        if ((int) $this->assignee_id !== $ids[0]) {
+            $this->updateQuietly(['assignee_id' => $ids[0]]);
+        }
+        $this->members()->sync($ids);
+        $this->unsetRelation('members');
+
+        return array_values(array_diff($ids, $before));
+    }
+
+    /** Its members' ids (the first one first) */
+    public function memberIds(): array
+    {
+        $ids = ($this->relationLoaded('members') ? $this->members : $this->members()->get())->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $first = (int) $this->assignee_id;
+
+        return $first ? array_values(array_unique([$first, ...$ids])) : $ids;
     }
 
     /** The voice note's recording file (public/uploads/tasks), removed */
@@ -99,10 +146,10 @@ class Task extends Model
         return $this->hasOne(TaskMessage::class)->latestOfMany();
     }
 
-    /** The member it is given to */
+    /** One of the members it is given to */
     public function isAssignee(?User $user): bool
     {
-        return $user !== null && $this->assignee_id !== null && (int) $this->assignee_id === (int) $user->id;
+        return $user !== null && in_array((int) $user->id, $this->memberIds(), true);
     }
 
     /** Still to do: not done, not cancelled */

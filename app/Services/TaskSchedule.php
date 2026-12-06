@@ -206,7 +206,7 @@ class TaskSchedule
             ->get()
             ->each(function (Task $task) {
                 $task->update(['pushed_at' => now()]);
-                Push::send($task->assignee_id, 'موعد', $task->title . ($task->event_label ? ' · ' . $task->event_label : ''), ['task_id' => $task->id]);
+                Push::send($task->memberIds(), 'موعد', $task->title . ($task->event_label ? ' · ' . $task->event_label : ''), ['task_id' => $task->id]);
             });
     }
 
@@ -282,6 +282,7 @@ class TaskSchedule
                 'assignee_id' => $template->assignee_id, 'event_label' => $label, 'source_ref' => $template->schedule,
                 'alert_at' => self::offset($at, $template->alert_offset), 'due_at' => self::offset($at, $template->due_offset),
             ]);
+            $task->setMembers($template->memberIds());
         }
     }
 
@@ -289,7 +290,7 @@ class TaskSchedule
     private static function spawn(Task $template, string $ref, ?Carbon $anchor, string $label): void
     {
         // A deleted one counts as made (not made again)
-        Task::withTrashed()->firstOrCreate(['template_id' => $template->id, 'source_ref' => $ref], [
+        $task = Task::withTrashed()->firstOrCreate(['template_id' => $template->id, 'source_ref' => $ref], [
             'title' => $template->title,
             'details' => $template->details,
             'kind' => 'scheduled',
@@ -301,6 +302,10 @@ class TaskSchedule
             'due_at' => self::offset($anchor, $template->due_offset),
             'status' => 'new',
         ]);
+        // One task for all the appointment's members
+        if ($task->wasRecentlyCreated) {
+            $task->setMembers($template->memberIds());
+        }
     }
 
     private static function offset(?Carbon $anchor, ?int $minutes): ?string

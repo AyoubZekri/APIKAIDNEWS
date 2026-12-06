@@ -128,7 +128,9 @@ class AlertRules
     {
         $out = [];
         foreach ($tasks as $t) {
-            if ((string) ($t['assignee']['id'] ?? '') === (string) $me || !self::taskOpen($t)) {
+            // Mine (one of its members): not the management's alert
+            $members = array_map(fn ($u) => (string) ($u['id'] ?? ''), $t['assignees'] ?? []);
+            if ((string) ($t['assignee']['id'] ?? '') === (string) $me || in_array((string) $me, $members, true) || !self::taskOpen($t)) {
                 continue;
             }
             $due = $this->at($t['due_at'] ?? null);
