@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Task;
 use App\Models\TaskMessage;
+use App\Models\User;
 use App\Services\ChatVersion;
 use App\Services\Push;
 use App\Services\RolePermissions;
@@ -104,30 +105,71 @@ class TaskController extends Controller
         $this->allow($request, $kind === 'voice' ? 'voice' : 'add', $kind === 'scheduled' ? 'appointments' : 'tasks');
         $data = $this->validated($request, $kind === 'scheduled');
 
+        // Several members at once: each gets their own copy (its own status and conversation)
+        $assignees = $this->assigneeIds($request, (int) $data['assignee_id']);
+
         if ($data['kind'] === 'scheduled') {
-            $task = Task::create($this->templateFields($data) + [
+            $templates = collect($assignees)->map(fn (int $id) => Task::create($this->templateFields($data) + [
                 'title' => $data['title'], 'details' => $data['details'] ?? null, 'kind' => 'scheduled', 'nature' => $data['nature'],
-                'assignee_id' => $data['assignee_id'], 'created_by' => $request->user()->id, 'is_template' => true, 'status' => 'active',
-            ]);
+                'assignee_id' => $id, 'created_by' => $request->user()->id, 'is_template' => true, 'status' => 'active',
+            ]));
+            $task = $templates->first();
             // A periodic one whose day is today, or a birthday whose alert time came: its task at once
             if ($task->schedule === 'periodic' || $task->event_type === 'birthday') {
                 TaskSchedule::generateDue(true);
             }
             // A programme: its one task, made now (it shows on the home page when its alert comes)
-            TaskSchedule::spawnOnce($task);
+            $templates->each(fn (Task $t) => TaskSchedule::spawnOnce($t));
 
-            return response()->json(['data' => $this->presentTemplate($task->fresh(['assignee', 'creator'])->loadCount(['children as tasks_count']))], 201);
+            return response()->json(['data' => $this->presentTemplate($task->fresh(['assignee', 'creator'])->loadCount(['children as tasks_count'])), 'count' => $templates->count()], 201);
         }
 
-        $task = Task::create([
-            'title' => $data['title'], 'details' => $data['details'] ?? null, 'kind' => $data['kind'], 'nature' => $data['nature'],
-            'assignee_id' => $data['assignee_id'], 'created_by' => $request->user()->id,
-            'due_at' => $data['due_at'] ?? null, 'status' => 'new',
-        ]);
-        $this->saveAudio($request, $task);
-        $this->pushGiven($task, $request);
+        $first = null;
+        foreach ($assignees as $id) {
+            $task = Task::create([
+                'title' => $data['title'], 'details' => $data['details'] ?? null, 'kind' => $data['kind'], 'nature' => $data['nature'],
+                'assignee_id' => $id, 'created_by' => $request->user()->id,
+                'due_at' => $data['due_at'] ?? null, 'status' => 'new',
+            ]);
+            if (!$first) {
+                $this->saveAudio($request, $task);
+                $first = $task->fresh();
+            } else {
+                $this->copyAudio($first, $task);
+            }
+            $this->pushGiven($task, $request);
+        }
 
-        return response()->json(['data' => $this->present($this->tasks()->find($task->id))], 201);
+        return response()->json(['data' => $this->present($this->tasks()->find($first->id)), 'count' => count($assignees)], 201);
+    }
+
+    /** The members a new task is given to: the one chosen, and the others (assignee_ids), each once and existing */
+    private function assigneeIds(Request $request, int $first): array
+    {
+        $more = $request->input('assignee_ids', []);
+        if (is_string($more)) {
+            $more = explode(',', $more);
+        }
+        $ids = collect(is_array($more) ? $more : [])->map(fn ($v) => (int) $v)->filter()->prepend($first)->unique()->values();
+        $known = User::whereIn('id', $ids)->pluck('id')->map(fn ($v) => (int) $v)->all();
+
+        return $ids->filter(fn (int $id) => in_array($id, $known, true))->values()->all();
+    }
+
+    /** A voice note given to several: each copy has its own recording file (deleting one keeps the others') */
+    private function copyAudio(Task $from, Task $to): void
+    {
+        if (!$from->audio_path) {
+            return;
+        }
+        $source = public_path('uploads/tasks/' . basename(parse_url($from->audio_path, PHP_URL_PATH)));
+        if (!is_file($source)) {
+            return;
+        }
+        $name = 'voice_' . $to->id . '_' . time() . '.' . pathinfo($source, PATHINFO_EXTENSION);
+        if (@copy($source, public_path('uploads/tasks/' . $name))) {
+            $to->update(['audio_path' => asset('uploads/tasks/' . $name)]);
+        }
     }
 
     /**
