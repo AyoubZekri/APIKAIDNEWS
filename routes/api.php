@@ -27,6 +27,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/program/entries/update', [ProgramController::class, 'updateEntry']);
     Route::post('/program/entries/delete', [ProgramController::class, 'destroyEntry']);
     Route::post('/program/slots', [ProgramController::class, 'saveSlots']);
+    Route::post('/program/parked/restore', [ProgramController::class, 'restoreParked']);
+    Route::post('/program/parked/delete', [ProgramController::class, 'discardParked']);
 
     // Tasks (OEO's home page) and appointments: the member's own (and the conversation), the management's
     Route::get('/tasks/mine', [TaskController::class, 'mine']);

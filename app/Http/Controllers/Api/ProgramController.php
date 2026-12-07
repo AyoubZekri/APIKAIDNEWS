@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\ProgramEntry;
 use App\Models\ProgramOccurrence;
+use App\Models\ProgramParked;
 use App\Models\ProgramSlot;
 use App\Models\User;
 use App\Services\ProgramTasks;
@@ -49,6 +50,8 @@ class ProgramController extends Controller
                 'id' => $u->id, 'name' => $u->name, 'position' => $u->position, 'photo' => $u->photo,
             ]),
             'entries' => $this->between($from, $to, $all ? null : $me->id),
+            // The cancelled activities, in the tray at the bottom (the team's page only)
+            'parked' => $all ? ProgramParked::with('user:id,first_name,last_name')->latest('id')->get()->map(fn ($p) => $this->presentParked($p)) : [],
         ]);
     }
 
@@ -116,21 +119,51 @@ class ProgramController extends Controller
         return response()->json(['data' => $this->present($entry->fresh(), $seen->copy()->addDays($shift))]);
     }
 
-    /** Deleted on the day seen only («one»), or for good from that day on («all»: the weeks before are kept) */
+    /**
+     * Deleted on the day seen only («one»), for that week («week»: from the day seen to «until», the week's last day),
+     * or for good from that day on («all»: the weeks before are kept). «park»: kept in the tray at the bottom, to be
+     * dragged back into the grid.
+     */
     public function destroyEntry(Request $request)
     {
         $this->allow($request, 'delete');
         $data = $request->validate([
             'id' => 'required|integer',
             'date' => 'nullable|date',
-            'scope' => 'nullable|in:one,all',
+            'scope' => 'nullable|in:one,week,all',
+            'until' => 'nullable|date|after_or_equal:date',
+            'park' => 'sometimes|boolean',
         ]);
         $entry = ProgramEntry::findOrFail($data['id']);
         $day = Carbon::parse($data['date'] ?? $entry->date->toDateString())->startOfDay();
-        $this->notify($entry, ($data['scope'] ?? 'all') === 'one' ? 'أُلغي نشاط هذا اليوم' : 'حُذف نشاط من الشبكة البرامجية', $day, $request);
+        $scope = $data['scope'] ?? 'all';
+        $until = $scope === 'week' ? Carbon::parse($data['until'] ?? $day->copy()->addDays(6)->toDateString())->startOfDay() : null;
+        // At most a month's week (a little more than a week)
+        if ($until && $until->gt($day->copy()->addDays(10))) {
+            $until = $day->copy()->addDays(10);
+        }
+        $this->notify($entry, match ($scope) { 'one' => 'أُلغي نشاط هذا اليوم', 'week' => 'أُلغي نشاط هذا الأسبوع', default => 'حُذف نشاط من الشبكة البرامجية' }, $day, $request);
 
-        DB::transaction(function () use ($entry, $day, $data) {
-            if (($data['scope'] ?? 'all') === 'one') {
+        $parked = !empty($data['park']) ? ProgramParked::create([
+            'user_id' => $entry->user_id, 'slot_id' => $entry->slot_id, 'span' => $entry->span, 'type' => $entry->type,
+            'title' => $entry->title, 'alert_offset' => $entry->alert_offset ?? -60, 'nature' => $entry->nature ?? 'internal',
+            'scope' => $scope === 'all' ? 'all' : 'week', 'from_date' => $day->toDateString(),
+            'until_date' => ($until ?? ($scope === 'one' ? $day : null))?->toDateString(), 'created_by' => $request->user()->id,
+        ]) : null;
+
+        DB::transaction(function () use ($entry, $day, $scope, $until) {
+            // That week: each of its days from the day seen, skipped
+            if ($scope === 'week') {
+                for ($d = $day->copy(); $d->lte($until); $d->addDay()) {
+                    if ($entry->runsOn($d)) {
+                        ProgramTasks::forgetDay($entry, $d->copy());
+                        ProgramOccurrence::updateOrCreate(['entry_id' => $entry->id, 'date' => $d->toDateString()], ['skipped' => true]);
+                    }
+                }
+
+                return;
+            }
+            if ($scope === 'one') {
                 ProgramTasks::forgetDay($entry, $day);
                 ProgramOccurrence::updateOrCreate(['entry_id' => $entry->id, 'date' => $day->toDateString()], ['skipped' => true]);
 
@@ -147,7 +180,58 @@ class ProgramController extends Controller
             $entry->update(['until' => $day->copy()->subDay()->toDateString()]);
         });
 
+        return response()->json(['message' => 'تم الحذف', 'parked' => $parked ? $this->presentParked($parked->load('user:id,first_name,last_name')) : null]);
+    }
+
+    /**
+     * A cancelled activity dragged back into the grid: on the day shown, the member and time it was dropped on. One
+     * cancelled for the week comes back that day only; one cancelled for good, every week from that day on.
+     */
+    public function restoreParked(Request $request)
+    {
+        $this->allow($request, 'add');
+        $data = $request->validate([
+            'id' => 'required|integer',
+            'date' => 'required|date',
+            'user_id' => 'required|integer|exists:users,id',
+            'slot_id' => 'required|integer|exists:program_slots,id',
+            'span' => 'sometimes|integer|min:1|max:24',
+        ]);
+        $parked = ProgramParked::findOrFail($data['id']);
+        $entry = DB::transaction(function () use ($parked, $data, $request) {
+            $entry = ProgramEntry::create([
+                'date' => $data['date'], 'until' => $parked->scope === 'week' ? $data['date'] : null,
+                'user_id' => $data['user_id'], 'slot_id' => $data['slot_id'], 'span' => $data['span'] ?? $parked->span,
+                'type' => $parked->type ?: 'other', 'title' => $parked->title, 'alert_offset' => $parked->alert_offset,
+                'nature' => $parked->nature, 'created_by' => $request->user()->id,
+            ]);
+            ProgramTasks::ensureAhead($entry->load('occurrences'));
+            $parked->delete();
+
+            return $entry;
+        });
+        $this->notify($entry, 'نشاط جديد في الشبكة البرامجية', $entry->date, $request);
+
+        return response()->json(['data' => $this->present($entry->fresh(), $entry->date)], 201);
+    }
+
+    /** A cancelled activity thrown away from the tray */
+    public function discardParked(Request $request)
+    {
+        $this->allow($request, 'delete');
+        ProgramParked::whereKey($request->validate(['id' => 'required|integer'])['id'])->delete();
+
         return response()->json(['message' => 'تم الحذف']);
+    }
+
+    private function presentParked(ProgramParked $p): array
+    {
+        return [
+            'id' => $p->id, 'user_id' => $p->user_id, 'user_name' => $p->user?->name, 'slot_id' => $p->slot_id,
+            'span' => $p->span, 'type' => $p->type, 'title' => $p->title, 'alert_offset' => $p->alert_offset,
+            'nature' => $p->nature, 'scope' => $p->scope, 'from_date' => $p->from_date?->toDateString(),
+            'until_date' => $p->until_date?->toDateString(),
+        ];
     }
 
     /** The day's slots, as listed (each kept by its id, new ones added, missing ones removed with their activities) */
