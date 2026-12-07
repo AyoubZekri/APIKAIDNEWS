@@ -18,7 +18,7 @@ class ProgramEntry extends Model
 
     public const TYPE_LABELS = ['other' => 'نشاط', 'shoot' => 'تصوير', 'edit' => 'مونتاج', 'publish' => 'نشر', 'host' => 'تقديم', 'reply' => 'رد على الرسائل والتعليقات', 'prep' => 'تحضير وتدريب'];
 
-    protected $fillable = ['date', 'until', 'user_id', 'slot_id', 'span', 'type', 'title', 'alert_offset', 'nature', 'task_id', 'created_by'];
+    protected $fillable = ['template_id', 'season_id', 'date', 'until', 'user_id', 'slot_id', 'span', 'type', 'title', 'alert_offset', 'nature', 'task_id', 'created_by'];
 
     protected $casts = ['date' => 'date:Y-m-d', 'until' => 'date:Y-m-d', 'span' => 'integer', 'alert_offset' => 'integer'];
 
@@ -30,6 +30,21 @@ class ProgramEntry extends Model
     public function slot()
     {
         return $this->belongsTo(ProgramSlot::class, 'slot_id');
+    }
+
+    public function season()
+    {
+        return $this->belongsTo(ProgramSeason::class, 'season_id');
+    }
+
+    /** Its slots' group: its template's (a template's activity, or a season's), else the usual grid's (null) */
+    public function slotGroup(): ?int
+    {
+        if ($this->template_id) {
+            return $this->template_id;
+        }
+
+        return $this->season_id ? $this->season?->template_id : null;
     }
 
     public function task()

@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\ProgramEntry;
 use App\Models\ProgramOccurrence;
 use App\Models\ProgramParked;
+use App\Models\ProgramSeason;
+use App\Models\ProgramTemplate;
 use App\Models\ProgramSlot;
 use App\Models\User;
 use App\Services\ProgramTasks;
@@ -28,11 +30,17 @@ class ProgramController extends Controller
      */
     public function week(Request $request)
     {
-        $date = Carbon::parse($request->validate(['date' => 'required|date'])['date']);
+        $asked = $request->validate(['date' => 'required|date', 'template_id' => 'nullable|integer|exists:program_templates,id']);
+        $template = !empty($asked['template_id']) ? ProgramTemplate::find($asked['template_id']) : null;
+        if ($template) {
+            $this->allow($request, 'templates');
+        }
+        // A template: its model week (2000-01-01, a Saturday, to the Friday after)
+        $date = $template ? Carbon::parse(self::MODEL_WEEK) : Carbon::parse($asked['date']);
         $from = $date->copy()->subDays(($date->dayOfWeek + 1) % 7)->startOfDay();
         $to = $from->copy()->addDays(6);
         $me = $request->user();
-        $all = RolePermissions::can($me, 'program', 'view');
+        $all = $template ? true : RolePermissions::can($me, 'program', 'view');
         TaskSchedule::generateDue();
 
         $members = User::where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
@@ -45,13 +53,18 @@ class ProgramController extends Controller
             'to' => $to->toDateString(),
             'today' => TaskSchedule::localNow()->toDateString(),
             'all' => $all,
-            'slots' => $this->slots(),
+            'slots' => $this->slots($template?->id),
             'members' => $members->map(fn (User $u) => [
                 'id' => $u->id, 'name' => $u->name, 'position' => $u->position, 'photo' => $u->photo,
             ]),
-            'entries' => $this->between($from, $to, $all ? null : $me->id),
+            'entries' => $this->between($from, $to, $all ? null : $me->id, $template?->id),
             // The cancelled activities, in the tray at the bottom (the team's page only)
-            'parked' => $all ? ProgramParked::with('user:id,first_name,last_name')->latest('updated_at')->latest('id')->get()->map(fn ($p) => $this->presentParked($p)) : [],
+            'parked' => $all && !$template ? ProgramParked::with('user:id,first_name,last_name')->latest('updated_at')->latest('id')->get()->map(fn ($p) => $this->presentParked($p)) : [],
+            // The template edited (its model week), or the seasons of these days (each with its template's slots)
+            'template' => $template ? ['id' => $template->id, 'name' => $template->name, 'color' => $template->color] : null,
+            'seasons' => $template ? [] : ProgramSeason::with('template')
+                ->where('from_date', '<=', $to->toDateString())->where('to_date', '>=', $from->toDateString())
+                ->get()->map(fn (ProgramSeason $s) => self::presentSeason($s) + ['slots' => $this->slots($s->template_id)]),
         ]);
     }
 
@@ -62,7 +75,8 @@ class ProgramController extends Controller
 
         return response()->json([
             'date' => $date->toDateString(),
-            'slots' => $this->slots(),
+            // A day of a season: its template's slots
+            'slots' => $this->slots(ProgramSeason::ofDay($date)?->template_id),
             'entries' => $this->between($date, $date, $request->user()->id),
         ]);
     }
@@ -70,15 +84,28 @@ class ProgramController extends Controller
     /** A new weekly activity: from its day on, every week */
     public function storeEntry(Request $request)
     {
-        $this->allow($request, 'add');
+        $templateId = $request->validate(['template_id' => 'nullable|integer|exists:program_templates,id'])['template_id'] ?? null;
+        $this->allow($request, $templateId ? 'templates' : 'add');
         $data = $this->validatedEntry($request);
+        if ($templateId) {
+            // A template's activity: on its day of the model week, every week (no task, nobody told)
+            $data['template_id'] = $templateId;
+            $data['date'] = $this->modelDay(Carbon::parse($data['date']))->toDateString();
+            $data['until'] = null;
+        } elseif ($season = ProgramSeason::ofDay($data['date'])) {
+            // On a day of a season: that season's, until its end
+            $data['season_id'] = $season->id;
+            $data['until'] = $season->to_date->toDateString();
+        }
         $entry = DB::transaction(function () use ($data, $request) {
             $entry = ProgramEntry::create($data + ['type' => 'other', 'created_by' => $request->user()->id]);
             ProgramTasks::ensureAhead($entry->load('occurrences'));
 
             return $entry;
         });
-        $this->notify($entry, 'نشاط جديد في الشبكة البرامجية', $entry->date, $request);
+        if (!$templateId) {
+            $this->notify($entry, 'نشاط جديد في الشبكة البرامجية', $entry->date, $request);
+        }
 
         return response()->json(['data' => $this->present($entry->fresh(), $entry->date)], 201);
     }
@@ -89,8 +116,8 @@ class ProgramController extends Controller
      */
     public function updateEntry(Request $request)
     {
-        $this->allow($request, 'edit');
         $entry = ProgramEntry::findOrFail($request->validate(['id' => 'required|integer'])['id']);
+        $this->allow($request, $entry->template_id ? 'templates' : 'edit');
         $seen = Carbon::parse($request->validate(['occurrence' => 'nullable|date'])['occurrence'] ?? $entry->date->toDateString())->startOfDay();
         $data = $this->validatedEntry($request, true);
         $shift = isset($data['date']) ? (int) $seen->diffInDays(Carbon::parse($data['date'])->startOfDay(), false) : 0;
@@ -110,11 +137,13 @@ class ProgramController extends Controller
             $entry->update($data);
             ProgramTasks::resync($entry->fresh());
             // Given to another member: the one who had it is told too
-            if ($before !== $entry->user_id) {
+            if ($before !== $entry->user_id && !$entry->template_id) {
                 Push::send($before, 'نُقل نشاطك إلى عضو آخر', $entry->name(), ['link' => '/program'], request()->user()->id);
             }
         });
-        $this->notify($entry->fresh(), 'تغيّر نشاط في الشبكة البرامجية', $seen->copy()->addDays($shift), $request);
+        if (!$entry->template_id) {
+            $this->notify($entry->fresh(), 'تغيّر نشاط في الشبكة البرامجية', $seen->copy()->addDays($shift), $request);
+        }
 
         return response()->json(['data' => $this->present($entry->fresh(), $seen->copy()->addDays($shift))]);
     }
@@ -126,7 +155,6 @@ class ProgramController extends Controller
      */
     public function destroyEntry(Request $request)
     {
-        $this->allow($request, 'delete');
         $data = $request->validate([
             'id' => 'required|integer',
             'date' => 'nullable|date',
@@ -135,6 +163,14 @@ class ProgramController extends Controller
             'park' => 'sometimes|boolean',
         ]);
         $entry = ProgramEntry::findOrFail($data['id']);
+        // A template's activity: out of its model week altogether
+        if ($entry->template_id) {
+            $this->allow($request, 'templates');
+            $entry->delete();
+
+            return response()->json(['message' => 'تم الحذف', 'parked' => null]);
+        }
+        $this->allow($request, 'delete');
         $day = Carbon::parse($data['date'] ?? $entry->date->toDateString())->startOfDay();
         $scope = $data['scope'] ?? 'all';
         $until = $scope === 'week' ? Carbon::parse($data['until'] ?? $day->copy()->addDays(6)->toDateString())->startOfDay() : null;
@@ -194,9 +230,12 @@ class ProgramController extends Controller
             'span' => 'sometimes|integer|min:1|max:24',
         ]);
         $parked = ProgramParked::findOrFail($data['id']);
-        $entry = DB::transaction(function () use ($parked, $data, $request) {
+        // On a day of a season: that season's (for good: until its end)
+        $season = ProgramSeason::ofDay($data['date']);
+        $entry = DB::transaction(function () use ($parked, $data, $request, $season) {
             $entry = ProgramEntry::create([
-                'date' => $data['date'], 'until' => $parked->scope === 'week' ? $data['date'] : null,
+                'season_id' => $season?->id,
+                'date' => $data['date'], 'until' => $parked->scope === 'week' ? $data['date'] : $season?->to_date->toDateString(),
                 'user_id' => $data['user_id'], 'slot_id' => $data['slot_id'], 'span' => $data['span'] ?? $parked->span,
                 'type' => $parked->type ?: 'other', 'title' => $parked->title, 'alert_offset' => $parked->alert_offset,
                 'nature' => $parked->nature, 'created_by' => $request->user()->id,
@@ -262,7 +301,9 @@ class ProgramController extends Controller
     /** The day's slots, as listed (each kept by its id, new ones added, missing ones removed with their activities) */
     public function saveSlots(Request $request)
     {
-        $this->allow($request, 'slots');
+        // A template's slots (its own times: Ramadan's…), or the usual grid's
+        $group = $request->validate(['template_id' => 'nullable|integer|exists:program_templates,id'])['template_id'] ?? null;
+        $this->allow($request, $group ? 'templates' : 'slots');
         $data = $request->validate([
             'slots' => 'required|array|min:1|max:24',
             'slots.*.id' => 'nullable|integer',
@@ -280,23 +321,25 @@ class ProgramController extends Controller
                 return response()->json(['message' => "الفترة {$s['start_time']}: النهاية بعد البداية"], 422);
             }
         }
-        DB::transaction(function () use ($data) {
+        DB::transaction(function () use ($data, $group) {
             $kept = [];
             foreach (array_values($data['slots']) as $i => $s) {
-                $slot = !empty($s['id']) ? ProgramSlot::find($s['id']) : null;
+                $slot = !empty($s['id']) ? ProgramSlot::where('template_id', $group)->find($s['id']) : null;
                 $fields = ['label' => $s['start_time'], 'start_time' => $s['start_time'], 'end_time' => $s['end_time'], 'position' => $i];
-                $slot ? $slot->update($fields) : $slot = ProgramSlot::create($fields);
+                $slot ? $slot->update($fields) : $slot = ProgramSlot::create($fields + ['template_id' => $group]);
                 $kept[] = $slot->id;
             }
-            ProgramEntry::whereNotIn('slot_id', $kept)->get()->each(fn (ProgramEntry $e) => ProgramTasks::forgetFrom($e));
-            ProgramSlot::whereNotIn('id', $kept)->delete();
+            // This group's slots taken away: their activities (and those activities' coming tasks) go
+            $gone = ProgramSlot::where('template_id', $group)->whereNotIn('id', $kept)->pluck('id');
+            ProgramEntry::whereIn('slot_id', $gone)->get()->each(fn (ProgramEntry $e) => ProgramTasks::forgetFrom($e));
+            ProgramSlot::whereIn('id', $gone)->delete();
             // The activities' tasks follow the new times
             ProgramEntry::whereIn('slot_id', $kept)
                 ->where(fn ($q) => $q->whereNull('until')->orWhere('until', '>=', TaskSchedule::localNow()->toDateString()))
                 ->get()->each(fn (ProgramEntry $e) => ProgramTasks::resync($e));
         });
 
-        return response()->json(['slots' => $this->slots()]);
+        return response()->json(['slots' => $this->slots($group)]);
     }
 
     // ── Helpers ──
@@ -339,18 +382,37 @@ class ProgramController extends Controller
         ]);
     }
 
-    private function slots()
+    /** The model week of the templates: from Saturday 2000-01-01 */
+    public const MODEL_WEEK = '2000-01-01';
+
+    /** The model week's day of a date's weekday */
+    private function modelDay(Carbon $day): Carbon
     {
-        return ProgramSlot::orderBy('position')->orderBy('id')->get(['id', 'label', 'start_time', 'end_time']);
+        return Carbon::parse(self::MODEL_WEEK)->addDays(($day->dayOfWeek + 1) % 7);
+    }
+
+    /** A group's slots: the usual grid's (null), or a template's */
+    private function slots(?int $group = null)
+    {
+        return ProgramSlot::where('template_id', $group)->orderBy('position')->orderBy('id')->get(['id', 'label', 'start_time', 'end_time']);
+    }
+
+    public static function presentSeason(ProgramSeason $s): array
+    {
+        return [
+            'id' => $s->id, 'template_id' => $s->template_id, 'name' => $s->template?->name, 'color' => $s->template?->color,
+            'from' => $s->from_date->toDateString(), 'to' => $s->to_date->toDateString(),
+        ];
     }
 
     /**
      * The activities happening from $from to $to (a week, or a day): each weekly one on its day there, unless deleted
      * for that time; with that day's task status.
      */
-    private function between(Carbon $from, Carbon $to, ?int $userId)
+    public function between(Carbon $from, Carbon $to, ?int $userId, ?int $templateId = null)
     {
         $entries = ProgramEntry::query()
+            ->where('template_id', $templateId)
             ->where('date', '<=', $to->toDateString())
             ->where(fn ($q) => $q->whereNull('until')->orWhere('until', '>=', $from->toDateString()))
             ->when($userId, fn ($q) => $q->where('user_id', $userId))
@@ -360,7 +422,8 @@ class ProgramController extends Controller
         $list = [];
         foreach ($entries as $e) {
             for ($day = $from->copy(); $day->lte($to); $day->addDay()) {
-                if (!$e->runsOn($day)) {
+                // A usual activity on a day of a season: hidden (the season's are shown then)
+                if (!$e->runsOn($day) || ProgramTasks::hidden($e, $day)) {
                     continue;
                 }
                 $occ = $e->occurrences->first(fn ($o) => $o->date->toDateString() === $day->toDateString());
@@ -386,6 +449,7 @@ class ProgramController extends Controller
             'task_id' => $occ?->task_id, 'task_status' => $occ?->task?->status,
             // Its task deleted from the home page (the activity stays): no reminder for that day
             'task_deleted' => (bool) ($occ?->task_id && !$occ->task),
+            'season_id' => $e->season_id,
         ];
     }
 }

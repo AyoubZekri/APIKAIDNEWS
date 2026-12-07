@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\RoleController;
 use App\Http\Controllers\Api\RoleSectionController;
 use App\Http\Controllers\Api\TaskController;
 use App\Http\Controllers\Api\ProgramController;
+use App\Http\Controllers\Api\ProgramTemplateController;
 use App\Http\Controllers\Api\UserController;
 use Illuminate\Support\Facades\Route;
 
@@ -29,6 +30,13 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/program/slots', [ProgramController::class, 'saveSlots']);
     Route::post('/program/parked/restore', [ProgramController::class, 'restoreParked']);
     Route::post('/program/parked/delete', [ProgramController::class, 'discardParked']);
+    // The templates (Ramadan, summer…) and the seasons they are applied in
+    Route::get('/program/templates', [ProgramTemplateController::class, 'index']);
+    Route::post('/program/templates/save', [ProgramTemplateController::class, 'save']);
+    Route::post('/program/templates/delete', [ProgramTemplateController::class, 'destroy']);
+    Route::post('/program/seasons/preview', [ProgramTemplateController::class, 'preview']);
+    Route::post('/program/seasons/apply', [ProgramTemplateController::class, 'apply']);
+    Route::post('/program/seasons/delete', [ProgramTemplateController::class, 'destroySeason']);
 
     // Tasks (OEO's home page) and appointments: the member's own (and the conversation), the management's
     Route::get('/tasks/mine', [TaskController::class, 'mine']);

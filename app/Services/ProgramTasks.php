@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\ProgramEntry;
 use App\Models\ProgramOccurrence;
+use App\Models\ProgramSeason;
 use App\Models\ProgramSlot;
 use App\Models\Task;
 use Illuminate\Support\Carbon;
@@ -15,6 +16,9 @@ use Illuminate\Support\Collection;
  * chosen (internal / external / call); a periodic task on the lists. The tasks of the
  * coming seven days are made ahead (with the other periodic tasks, and when an activity changes). Changed: its
  * unfinished tasks follow; deleted (one day or from a day on): those days' unfinished tasks go too.
+ *
+ * A template's activities have no tasks; in a season (a template applied for a time), only the season's activities
+ * have tasks — the usual ones have none on those days.
  */
 class ProgramTasks
 {
@@ -27,6 +31,7 @@ class ProgramTasks
         $today = ($today ?? TaskSchedule::localNow())->copy()->startOfDay();
         $last = $today->copy()->addDays(31); // an alert may come up to a month before
         ProgramEntry::with('occurrences')
+            ->whereNull('template_id')
             ->where('date', '<=', $last->toDateString())
             ->where(fn ($q) => $q->whereNull('until')->orWhere('until', '>=', $today->toDateString()))
             ->get()
@@ -36,13 +41,16 @@ class ProgramTasks
     /** One activity's coming days: a task for each one without one */
     public static function ensureAhead(ProgramEntry $entry, ?Carbon $today = null): void
     {
+        if ($entry->template_id) {
+            return;
+        }
         $today = ($today ?? TaskSchedule::localNow())->copy()->startOfDay();
-        $slots = self::slots();
+        $slots = self::slots($entry->slotGroup());
         // Its tasks are made in time for their alert (a week ahead at least)
         $ahead = max(self::AHEAD, (int) ceil(max(0, -(int) $entry->alert_offset) / 1440) + 1);
         for ($i = 0; $i < $ahead; $i++) {
             $day = $today->copy()->addDays($i);
-            if (!$entry->runsOn($day)) {
+            if (!$entry->runsOn($day) || self::hidden($entry, $day)) {
                 continue;
             }
             $occ = $entry->occurrences->first(fn ($o) => $o->date->toDateString() === $day->toDateString());
@@ -56,14 +64,17 @@ class ProgramTasks
     /** Changed (title, member, time, day): its unfinished tasks from today on follow, then the missing ones are made */
     public static function resync(ProgramEntry $entry): void
     {
+        if ($entry->template_id) {
+            return;
+        }
         $entry->load('occurrences.task');
         $today = TaskSchedule::localNow()->startOfDay();
-        $slots = self::slots();
+        $slots = self::slots($entry->slotGroup());
         foreach ($entry->occurrences as $occ) {
             if ($occ->date->lt($today) || !$occ->task || !$occ->task->isOpen()) {
                 continue;
             }
-            if ($occ->skipped || !$entry->runsOn($occ->date)) {
+            if ($occ->skipped || !$entry->runsOn($occ->date) || self::hidden($entry, $occ->date)) {
                 $occ->task->forceDelete();
                 continue;
             }
@@ -98,7 +109,7 @@ class ProgramTasks
     /** Its start (its first slot) and its end (the end of its last slot) on that day */
     public static function times(ProgramEntry $entry, Carbon $day, ?Collection $slots = null): array
     {
-        $slots ??= self::slots();
+        $slots ??= self::slots($entry->slotGroup());
         $i = $slots->search(fn ($s) => $s->id === $entry->slot_id);
         $i = $i === false ? 0 : $i;
         $first = $slots[$i] ?? $entry->slot;
@@ -108,9 +119,37 @@ class ProgramTasks
         return [Carbon::parse("{$d} {$first->start_time}"), Carbon::parse("{$d} {$last->end_time}")];
     }
 
-    private static function slots(): Collection
+    private static function slots(?int $group = null): Collection
     {
-        return ProgramSlot::orderBy('position')->orderBy('id')->get();
+        return ProgramSlot::ofGroup($group);
+    }
+
+    /** A usual activity on a day of a season: hidden then (no task) */
+    public static function hidden(ProgramEntry $entry, \Carbon\CarbonInterface $day): bool
+    {
+        if ($entry->season_id || $entry->template_id) {
+            return false;
+        }
+
+        return self::seasonOn($day->toDateString()) !== null;
+    }
+
+    /** The season of a day (remembered for the request) */
+    private static array $seasonOf = [];
+
+    public static function seasonOn(string $day): ?ProgramSeason
+    {
+        if (!array_key_exists($day, self::$seasonOf)) {
+            self::$seasonOf[$day] = ProgramSeason::ofDay($day);
+        }
+
+        return self::$seasonOf[$day];
+    }
+
+    /** The seasons changed: the days are looked up again */
+    public static function forgetSeasons(): void
+    {
+        self::$seasonOf = [];
     }
 
     private static function fields(ProgramEntry $entry, Carbon $day, Collection $slots): array
