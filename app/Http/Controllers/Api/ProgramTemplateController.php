@@ -9,6 +9,7 @@ use App\Models\ProgramSlot;
 use App\Models\ProgramTemplate;
 use App\Models\User;
 use App\Services\ProgramTasks;
+use App\Services\Push;
 use App\Services\RolePermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -132,8 +133,73 @@ class ProgramTemplateController extends Controller
 
             return $season;
         });
+        // Every member with activities in it is told (its first day opens with the notification)
+        Push::send(
+            $season->entries()->distinct()->pluck('user_id'),
+            "برنامج {$template->name}",
+            "تمت إضافة برنامج {$template->name}، لديك أنشطة فيه",
+            ['link' => '/program?date=' . $from->toDateString()],
+        );
 
         return response()->json(['season' => ProgramController::presentSeason($season->load('template'))] + $plan, 201);
+    }
+
+    /**
+     * A season's days changed: its activities follow — those that began with it begin on the new first day (their
+     * weekday), the others keep their day unless now before it; all end on the new last day (none left after it). Its
+     * activities' tasks, and the usual ones', follow.
+     */
+    public function updateSeason(Request $request)
+    {
+        $this->allow($request);
+        $data = $request->validate([
+            'id' => 'required|integer|exists:program_seasons,id',
+            'from' => 'required|date',
+            'to' => 'required|date|after_or_equal:from',
+        ], ['to.after_or_equal' => 'تاريخ النهاية بعد تاريخ البداية']);
+        $season = ProgramSeason::findOrFail($data['id']);
+        $from = Carbon::parse($data['from'])->startOfDay();
+        $to = Carbon::parse($data['to'])->startOfDay();
+        abort_if($from->diffInDays($to) > 366, 422, 'الموسم سنة على الأكثر');
+        if ($clash = $this->clash($from, $to, $season->id)) {
+            return response()->json(['message' => $clash], 422);
+        }
+        $oldFrom = $season->from_date->copy()->startOfDay();
+        $oldTo = $season->to_date->toDateString();
+
+        DB::transaction(function () use ($season, $from, $to, $oldFrom, $oldTo) {
+            $season->update(['from_date' => $from->toDateString(), 'to_date' => $to->toDateString()]);
+            ProgramTasks::forgetSeasons();
+            $season->entries()->get()->each(function (ProgramEntry $e) use ($from, $to, $oldFrom, $oldTo) {
+                $first = $e->date->copy()->startOfDay();
+                // Began with the season (its first week): on the new first week; else not before the new first day
+                if ($first->lt($oldFrom->copy()->addDays(7)) || $first->lt($from)) {
+                    $first = $from->copy()->addDays(($e->date->dayOfWeek - $from->dayOfWeek + 7) % 7);
+                }
+                $until = !$e->until || $e->until->toDateString() === $oldTo || $e->until->gt($to) ? $to->copy() : $e->until->copy();
+                if ($first->gt($until)) {
+                    ProgramTasks::forgetFrom($e);
+                    $e->delete();
+
+                    return;
+                }
+                // Its days out of the season now: their unfinished tasks and their own marks go
+                $e->occurrences()->where(fn ($q) => $q->whereDate('date', '<', $first->toDateString())->orWhereDate('date', '>', $until->toDateString()))
+                    ->with('task')->get()->each(function ($occ) {
+                        if ($occ->task && $occ->task->isOpen()) {
+                            $occ->task->forceDelete();
+                        }
+                        $occ->delete();
+                    });
+                $e->update(['date' => $first->toDateString(), 'until' => $until->toDateString()]);
+                ProgramTasks::resync($e->fresh());
+            });
+            // The usual activities: none on the season's days, back on the others
+            $this->forgetUsualTasks($from, $to);
+        });
+        ProgramTasks::generate();
+
+        return response()->json(['season' => ProgramController::presentSeason($season->fresh()->load('template'))]);
     }
 
     /** A season cancelled: its activities go (their unfinished tasks too), the usual ones come back */
@@ -186,9 +252,10 @@ class ProgramTemplateController extends Controller
     }
 
     /** Another season on some of those days */
-    private function clash(Carbon $from, Carbon $to): ?string
+    private function clash(Carbon $from, Carbon $to, ?int $except = null): ?string
     {
-        $other = ProgramSeason::with('template')->where('from_date', '<=', $to->toDateString())
+        $other = ProgramSeason::with('template')->when($except, fn ($q) => $q->whereKeyNot($except))
+            ->where('from_date', '<=', $to->toDateString())
             ->where('to_date', '>=', $from->toDateString())->first();
 
         return $other ? "يتداخل مع موسم «{$other->template?->name}» ({$other->from_date->format('d/m/Y')} – {$other->to_date->format('d/m/Y')})" : null;

@@ -36,6 +36,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/program/templates/delete', [ProgramTemplateController::class, 'destroy']);
     Route::post('/program/seasons/preview', [ProgramTemplateController::class, 'preview']);
     Route::post('/program/seasons/apply', [ProgramTemplateController::class, 'apply']);
+    Route::post('/program/seasons/update', [ProgramTemplateController::class, 'updateSeason']);
     Route::post('/program/seasons/delete', [ProgramTemplateController::class, 'destroySeason']);
 
     // Tasks (OEO's home page) and appointments: the member's own (and the conversation), the management's
