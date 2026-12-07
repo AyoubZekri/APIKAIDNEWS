@@ -180,7 +180,8 @@ class ProgramController extends Controller
 
     /**
      * A cancelled activity dragged back into the grid: on the day shown, the member and time it was dropped on. One
-     * cancelled for the week comes back that day only; one cancelled for good, every week from that day on.
+     * cancelled for the week comes back that day only; one cancelled for good, every week from that day on. It stays
+     * in the tray (to be placed again), until thrown away.
      */
     public function restoreParked(Request $request)
     {
@@ -201,7 +202,6 @@ class ProgramController extends Controller
                 'nature' => $parked->nature, 'created_by' => $request->user()->id,
             ]);
             ProgramTasks::ensureAhead($entry->load('occurrences'));
-            $parked->delete();
 
             return $entry;
         });
