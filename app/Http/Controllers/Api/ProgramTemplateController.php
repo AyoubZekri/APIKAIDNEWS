@@ -137,7 +137,7 @@ class ProgramTemplateController extends Controller
         Push::send(
             $season->entries()->distinct()->pluck('user_id'),
             "برنامج {$template->name}",
-            "تمت إضافة برنامج {$template->name}، لديك أنشطة فيه",
+            "تمت إضافة برنامج {$template->name}",
             ['link' => '/program?date=' . $from->toDateString()],
         );
 
