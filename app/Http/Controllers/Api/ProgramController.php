@@ -51,7 +51,7 @@ class ProgramController extends Controller
             ]),
             'entries' => $this->between($from, $to, $all ? null : $me->id),
             // The cancelled activities, in the tray at the bottom (the team's page only)
-            'parked' => $all ? ProgramParked::with('user:id,first_name,last_name')->latest('id')->get()->map(fn ($p) => $this->presentParked($p)) : [],
+            'parked' => $all ? ProgramParked::with('user:id,first_name,last_name')->latest('updated_at')->latest('id')->get()->map(fn ($p) => $this->presentParked($p)) : [],
         ]);
     }
 
@@ -144,12 +144,7 @@ class ProgramController extends Controller
         }
         $this->notify($entry, match ($scope) { 'one' => 'أُلغي نشاط هذا اليوم', 'week' => 'أُلغي نشاط هذا الأسبوع', default => 'حُذف نشاط من الشبكة البرامجية' }, $day, $request);
 
-        $parked = !empty($data['park']) ? ProgramParked::create([
-            'user_id' => $entry->user_id, 'slot_id' => $entry->slot_id, 'span' => $entry->span, 'type' => $entry->type,
-            'title' => $entry->title, 'alert_offset' => $entry->alert_offset ?? -60, 'nature' => $entry->nature ?? 'internal',
-            'scope' => $scope === 'all' ? 'all' : 'week', 'from_date' => $day->toDateString(),
-            'until_date' => ($until ?? ($scope === 'one' ? $day : null))?->toDateString(), 'created_by' => $request->user()->id,
-        ]) : null;
+        $parked = !empty($data['park']) ? $this->park($entry, $scope, $day, $until, $request) : null;
 
         DB::transaction(function () use ($entry, $day, $scope, $until) {
             // That week: each of its days from the day seen, skipped
@@ -222,6 +217,36 @@ class ProgramController extends Controller
         ProgramParked::whereKey($request->validate(['id' => 'required|integer'])['id'])->delete();
 
         return response()->json(['message' => 'تم الحذف']);
+    }
+
+    /**
+     * Kept in the tray: an activity of the same name cancelled again — whatever its member, time or day — is not listed
+     * twice; the one already there takes the new cancellation (its member and time too; for good, once cancelled for
+     * good) and comes back to the top.
+     */
+    private function park(ProgramEntry $entry, string $scope, Carbon $day, ?Carbon $until, Request $request): ProgramParked
+    {
+        $fields = [
+            'span' => $entry->span, 'alert_offset' => $entry->alert_offset ?? -60, 'nature' => $entry->nature ?? 'internal',
+            'from_date' => $day->toDateString(), 'until_date' => ($until ?? ($scope === 'one' ? $day : null))?->toDateString(),
+            'created_by' => $request->user()->id, 'user_id' => $entry->user_id, 'slot_id' => $entry->slot_id,
+        ];
+        $same = ProgramParked::where('type', $entry->type)->where('title', $entry->title)->latest('id')->first();
+        if ($same) {
+            $wholly = $scope === 'all' || $same->scope === 'all';
+            $same->fill($fields + ['scope' => $wholly ? 'all' : 'week']);
+            if ($wholly) {
+                $same->until_date = null;
+            }
+            $same->touch();
+
+            return $same;
+        }
+
+        return ProgramParked::create($fields + [
+            'type' => $entry->type, 'title' => $entry->title,
+            'scope' => $scope === 'all' ? 'all' : 'week',
+        ]);
     }
 
     private function presentParked(ProgramParked $p): array
