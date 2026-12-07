@@ -92,9 +92,10 @@ class Push
                     'data' => (object) array_map('strval', $data),
                     'android' => [
                         'priority' => 'high',
-                        // Shown at the top of the screen (heads-up), with its sound, on the lock screen too
+                        // Shown at the top of the screen (heads-up), with the app's own sound (res/raw/kaid_alert: some
+                        // phones play none with their default one), on the lock screen too
                         'notification' => [
-                            'channel_id' => 'alerts', 'sound' => 'default', 'color' => '#EF4444', 'icon' => 'ic_stat_notify',
+                            'channel_id' => 'kaid_alerts', 'sound' => 'kaid_alert', 'color' => '#EF4444', 'icon' => 'ic_stat_notify',
                             'notification_priority' => 'PRIORITY_HIGH', 'visibility' => 'PUBLIC', 'default_vibrate_timings' => true,
                         ],
                     ],
