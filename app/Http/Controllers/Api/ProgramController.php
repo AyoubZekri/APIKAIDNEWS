@@ -10,6 +10,7 @@ use App\Models\ProgramSeason;
 use App\Models\ProgramTemplate;
 use App\Models\ProgramSlot;
 use App\Models\User;
+use App\Services\Leaders;
 use App\Services\ProgramTasks;
 use App\Services\Push;
 use App\Services\RolePermissions;
@@ -45,6 +46,8 @@ class ProgramController extends Controller
 
         $members = User::where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
             ->when(!$all, fn ($q) => $q->whereKey($me->id))
+            // A leader's row: theirs alone
+            ->whereNotIn('id', Leaders::hiddenFor($me))
             ->orderBy('id')
             ->get(['id', 'first_name', 'last_name', 'position', 'photo']);
 
@@ -59,7 +62,8 @@ class ProgramController extends Controller
             ]),
             'entries' => $this->between($from, $to, $all ? null : $me->id, $template?->id),
             // The cancelled activities, in the tray at the bottom (the team's page only)
-            'parked' => $all && !$template ? ProgramParked::with('user:id,first_name,last_name')->latest('updated_at')->latest('id')->get()->map(fn ($p) => $this->presentParked($p)) : [],
+            'parked' => $all && !$template ? ProgramParked::with('user:id,first_name,last_name')
+                ->where(fn ($q) => $q->whereNull('user_id')->orWhereNotIn('user_id', Leaders::hiddenFor($me)))->latest('updated_at')->latest('id')->get()->map(fn ($p) => $this->presentParked($p)) : [],
             // The template edited (its model week), or the seasons of these days (each with its template's slots)
             'template' => $template ? ['id' => $template->id, 'name' => $template->name, 'color' => $template->color] : null,
             'seasons' => $template ? [] : ProgramSeason::with('template')
@@ -116,7 +120,7 @@ class ProgramController extends Controller
      */
     public function updateEntry(Request $request)
     {
-        $entry = ProgramEntry::findOrFail($request->validate(['id' => 'required|integer'])['id']);
+        $entry = $this->visible(ProgramEntry::findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
         $this->allow($request, $entry->template_id ? 'templates' : 'edit');
         $seen = Carbon::parse($request->validate(['occurrence' => 'nullable|date'])['occurrence'] ?? $entry->date->toDateString())->startOfDay();
         $data = $this->validatedEntry($request, true);
@@ -162,7 +166,7 @@ class ProgramController extends Controller
             'until' => 'nullable|date|after_or_equal:date',
             'park' => 'sometimes|boolean',
         ]);
-        $entry = ProgramEntry::findOrFail($data['id']);
+        $entry = $this->visible(ProgramEntry::findOrFail($data['id']), $request);
         // A template's activity: out of its model week altogether
         if ($entry->template_id) {
             $this->allow($request, 'templates');
@@ -355,6 +359,14 @@ class ProgramController extends Controller
     }
 
 
+    /** A leader's activity: as if it did not exist, for anyone but them */
+    private function visible(ProgramEntry $entry, Request $request): ProgramEntry
+    {
+        abort_if(in_array((int) $entry->user_id, Leaders::hiddenFor($request->user()), true), 404);
+
+        return $entry;
+    }
+
     private function allow(Request $request, string $action): void
     {
         abort_unless(RolePermissions::can($request->user(), 'program', $action), 403, 'ليست لديك صلاحية');
@@ -413,6 +425,8 @@ class ProgramController extends Controller
     {
         $entries = ProgramEntry::query()
             ->where('template_id', $templateId)
+            // A leader's activities: theirs alone
+            ->whereNotIn('user_id', Leaders::hiddenFor(request()->user()))
             ->where('date', '<=', $to->toDateString())
             ->where(fn ($q) => $q->whereNull('until')->orWhere('until', '>=', $from->toDateString()))
             ->when($userId, fn ($q) => $q->where('user_id', $userId))

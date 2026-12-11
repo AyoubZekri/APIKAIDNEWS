@@ -8,6 +8,7 @@ use App\Models\TaskMessage;
 use App\Models\User;
 use App\Services\ChatVersion;
 use App\Services\Push;
+use App\Services\Leaders;
 use App\Services\RolePermissions;
 use App\Services\TaskSchedule;
 use Illuminate\Http\Request;
@@ -78,11 +79,12 @@ class TaskController extends Controller
     public function templates(Request $request)
     {
         $this->allow($request, 'view', 'appointments');
-        $templates = Task::with(['assignee:id,first_name,last_name', 'members:users.id,users.first_name,users.last_name', 'creator:id,first_name,last_name'])
+        $query = Task::with(['assignee:id,first_name,last_name', 'members:users.id,users.first_name,users.last_name', 'creator:id,first_name,last_name'])
             ->withCount(['children as tasks_count'])
             ->where('is_template', true)
-            ->latest('id')
-            ->get();
+            ->latest('id');
+        // A leader's appointments: theirs alone
+        $templates = Leaders::limitTasks($query, $request->user())->get();
 
         return response()->json(['data' => $templates->map(fn ($t) => $this->presentTemplate($t))]);
     }
@@ -157,7 +159,7 @@ class TaskController extends Controller
      */
     public function update(Request $request)
     {
-        $task = Task::findOrFail($request->validate(['id' => 'required|integer'])['id']);
+        $task = $this->visible(Task::findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
         $this->allow($request, 'edit', $task->is_template ? 'appointments' : 'tasks');
         $kind = (string) $request->input('kind');
         $switchable = !$task->is_template && in_array($task->kind, ['normal', 'urgent'], true);
@@ -239,7 +241,7 @@ class TaskController extends Controller
         ], [
             'status.in' => 'حالة غير صالحة',
         ]);
-        $task = Task::where('is_template', false)->findOrFail($data['id']);
+        $task = $this->visible(Task::where('is_template', false)->findOrFail($data['id']), $request);
         if ($task->status === $data['status']) {
             return response()->json(['message' => 'المهمة في هذه الحالة أصلاً'], 422);
         }
@@ -256,7 +258,7 @@ class TaskController extends Controller
     public function toggle(Request $request)
     {
         $this->allow($request, 'toggle', 'appointments');
-        $template = Task::where('is_template', true)->findOrFail($request->validate(['id' => 'required|integer'])['id']);
+        $template = $this->visible(Task::where('is_template', true)->findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
         $resume = $template->status === 'paused';
         $template->update(['status' => $resume ? 'active' : 'paused']
             // Started again: from today, not the days it was stopped
@@ -275,7 +277,7 @@ class TaskController extends Controller
     /** A task, or an appointment (the tasks it created stay) */
     public function destroy(Request $request)
     {
-        $task = Task::findOrFail($request->validate(['id' => 'required|integer'])['id']);
+        $task = $this->visible(Task::findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
         $this->allow($request, 'delete', $task->is_template ? 'appointments' : 'tasks');
         // An appointment: erased; a task: marked deleted (not made again by what made it)
         $task->is_template ? $task->forceDelete() : $task->delete();
@@ -289,7 +291,7 @@ class TaskController extends Controller
         $data = $request->validate(['ids' => 'required|array|min:1', 'ids.*' => 'integer', 'templates' => 'sometimes|boolean']);
         $templates = (bool) ($data['templates'] ?? false);
         $this->allow($request, 'delete', $templates ? 'appointments' : 'tasks');
-        $deleted = Task::where('is_template', $templates)->whereIn('id', $data['ids'])->get()->each(fn (Task $t) => $t->is_template ? $t->forceDelete() : $t->delete())->count();
+        $deleted = Leaders::limitTasks(Task::where('is_template', $templates)->whereIn('id', $data['ids']), $request->user())->get()->each(fn (Task $t) => $t->is_template ? $t->forceDelete() : $t->delete())->count();
 
         return response()->json(['message' => 'تم الحذف', 'deleted' => $deleted]);
     }
@@ -297,7 +299,7 @@ class TaskController extends Controller
     /** The member opened the task: no longer "new" (the conversation stays unread until it is opened) */
     public function seen(Request $request)
     {
-        $task = Task::where('is_template', false)->findOrFail($request->validate(['id' => 'required|integer'])['id']);
+        $task = $this->visible(Task::where('is_template', false)->findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
         abort_unless($task->isAssignee($request->user()), 404);
         // Opened by me; «seen» (the management's) once one of its members opened it
         $task->members()->wherePivotNull('seen_at')->updateExistingPivot($request->user()->id, ['seen_at' => now()]);
@@ -350,7 +352,7 @@ class TaskController extends Controller
         // Everyone in the conversation (its member, who gave it, who wrote in it), but who wrote this and who has it open
         Push::send(
             collect([...$task->memberIds(), $task->created_by])->merge($task->messages()->whereNotNull('user_id')->distinct()->pluck('user_id'))
-                ->filter(fn ($id) => $id && !ChatVersion::isViewing($task->id, (int) $id)),
+                ->filter(fn ($id) => $id && !ChatVersion::isViewing($task->id, (int) $id) && !Leaders::hides($task, (int) $id)),
             'رسالة من ' . $request->user()->name,
             $data['body'],
             ['task_id' => $task->id],
@@ -368,15 +370,26 @@ class TaskController extends Controller
 
     private function tasks()
     {
-        return Task::with(['assignee:id,first_name,last_name', 'members:users.id,users.first_name,users.last_name', 'creator:id,first_name,last_name', 'lastMessage.user:id,first_name,last_name', 'template:id,schedule,event_type,repeat'])
+        $query = Task::with(['assignee:id,first_name,last_name', 'members:users.id,users.first_name,users.last_name', 'creator:id,first_name,last_name', 'lastMessage.user:id,first_name,last_name', 'template:id,schedule,event_type,repeat'])
             ->where('is_template', false)
             ->latest('id');
+
+        // A leader's tasks: theirs alone
+        return Leaders::limitTasks($query, request()->user());
+    }
+
+    /** A leader's task (or appointment): as if it did not exist, for anyone but them */
+    private function visible(Task $task, Request $request): Task
+    {
+        abort_if(Leaders::hides($task, $request->user()), 404);
+
+        return $task;
     }
 
     /** The member it is given to, or the management */
     private function reachable(Request $request): Task
     {
-        $task = Task::where('is_template', false)->findOrFail($request->validate(['id' => 'required|integer'])['id']);
+        $task = $this->visible(Task::where('is_template', false)->findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
         abort_unless($task->isAssignee($request->user()) || RolePermissions::can($request->user(), 'tasks', 'chat'), 403, 'ليست لديك صلاحية');
 
         return $task;
