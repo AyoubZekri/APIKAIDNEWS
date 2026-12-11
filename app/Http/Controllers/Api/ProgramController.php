@@ -122,6 +122,7 @@ class ProgramController extends Controller
     {
         $entry = $this->visible(ProgramEntry::findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
         $this->allow($request, $entry->template_id ? 'templates' : 'edit');
+        Leaders::guardEdit($request->user(), $entry->created_at);
         $seen = Carbon::parse($request->validate(['occurrence' => 'nullable|date'])['occurrence'] ?? $entry->date->toDateString())->startOfDay();
         $data = $this->validatedEntry($request, true);
         $shift = isset($data['date']) ? (int) $seen->diffInDays(Carbon::parse($data['date'])->startOfDay(), false) : 0;
@@ -167,6 +168,7 @@ class ProgramController extends Controller
             'park' => 'sometimes|boolean',
         ]);
         $entry = $this->visible(ProgramEntry::findOrFail($data['id']), $request);
+        Leaders::guardEdit($request->user(), $entry->created_at);
         // A template's activity: out of its model week altogether
         if ($entry->template_id) {
             $this->allow($request, 'templates');
@@ -464,6 +466,8 @@ class ProgramController extends Controller
             // Its task deleted from the home page (the activity stays): no reminder for that day
             'task_deleted' => (bool) ($occ?->task_id && !$occ->task),
             'season_id' => $e->season_id,
+            // A leader: moved, edited or deleted until then only (ms)
+            'editable_until' => Leaders::editableUntil(request()->user(), $e->created_at),
         ];
     }
 }

@@ -14,6 +14,42 @@ class Leaders
 {
     public const POSITION = 'القائد';
 
+
+    /** A leader edits or deletes a task, an appointment or a program activity this long after it was added, no later */
+    public const EDIT_MINUTES = 10;
+
+    public static function isLeader(?User $user): bool
+    {
+        return $user !== null && $user->position === self::POSITION;
+    }
+
+    /**
+     * Until when this user may still edit or delete what was added at $createdAt (ms since 1970, for the app to
+     * hide its buttons after): null when there is no limit (not a leader)
+     */
+    public static function editableUntil(?User $user, $createdAt): ?int
+    {
+        if (!self::isLeader($user)) {
+            return null;
+        }
+
+        return $createdAt ? $createdAt->copy()->addMinutes(self::EDIT_MINUTES)->getTimestampMs() : 0;
+    }
+
+    /** Is the leader still within the ten minutes? (always, for anyone else) */
+    public static function canEdit(?User $user, $createdAt): bool
+    {
+        $until = self::editableUntil($user, $createdAt);
+
+        return $until === null || now()->getTimestampMs() <= $until;
+    }
+
+    /** A leader past the ten minutes: refused (their rights are checked apart) */
+    public static function guardEdit(?User $user, $createdAt): void
+    {
+        abort_unless(self::canEdit($user, $createdAt), 403, 'لا يمكن التعديل أو الحذف بعد مرور ' . self::EDIT_MINUTES . ' دقائق على الإضافة');
+    }
+
     /** The leaders hidden from this user: every leader but themself */
     public static function hiddenFor(User|int|null $user): array
     {

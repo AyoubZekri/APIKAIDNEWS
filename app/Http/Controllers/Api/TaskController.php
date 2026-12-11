@@ -161,6 +161,7 @@ class TaskController extends Controller
     {
         $task = $this->visible(Task::findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
         $this->allow($request, 'edit', $task->is_template ? 'appointments' : 'tasks');
+        Leaders::guardEdit($request->user(), $task->created_at);
         $kind = (string) $request->input('kind');
         $switchable = !$task->is_template && in_array($task->kind, ['normal', 'urgent'], true);
         if ($switchable ? !in_array($kind, ['normal', 'urgent'], true) : $kind !== $task->kind) {
@@ -279,6 +280,7 @@ class TaskController extends Controller
     {
         $task = $this->visible(Task::findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
         $this->allow($request, 'delete', $task->is_template ? 'appointments' : 'tasks');
+        Leaders::guardEdit($request->user(), $task->created_at);
         // An appointment: erased; a task: marked deleted (not made again by what made it)
         $task->is_template ? $task->forceDelete() : $task->delete();
 
@@ -291,7 +293,9 @@ class TaskController extends Controller
         $data = $request->validate(['ids' => 'required|array|min:1', 'ids.*' => 'integer', 'templates' => 'sometimes|boolean']);
         $templates = (bool) ($data['templates'] ?? false);
         $this->allow($request, 'delete', $templates ? 'appointments' : 'tasks');
-        $deleted = Leaders::limitTasks(Task::where('is_template', $templates)->whereIn('id', $data['ids']), $request->user())->get()->each(fn (Task $t) => $t->is_template ? $t->forceDelete() : $t->delete())->count();
+        $deleted = Leaders::limitTasks(Task::where('is_template', $templates)->whereIn('id', $data['ids']), $request->user())->get()
+            // A leader: only the ones added in the last ten minutes
+            ->filter(fn (Task $t) => Leaders::canEdit($request->user(), $t->created_at))->each(fn (Task $t) => $t->is_template ? $t->forceDelete() : $t->delete())->count();
 
         return response()->json(['message' => 'تم الحذف', 'deleted' => $deleted]);
     }
@@ -542,6 +546,8 @@ class TaskController extends Controller
             ] : null,
             'done_at' => $this->local($t->done_at),
             'created_at' => $this->local($t->created_at),
+            // A leader: edited or deleted until then only (ms)
+            'editable_until' => Leaders::editableUntil(request()->user(), $t->created_at),
         ];
     }
 
@@ -614,6 +620,8 @@ class TaskController extends Controller
             'created_by' => $t->creator?->name,
             'tasks_count' => (int) ($t->tasks_count ?? 0),
             'created_at' => $this->local($t->created_at),
+            // A leader: edited or deleted until then only (ms)
+            'editable_until' => Leaders::editableUntil(request()->user(), $t->created_at),
         ];
     }
 }
