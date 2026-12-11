@@ -597,7 +597,21 @@ class TaskController extends Controller
     {
         $members = $this->membersOf($t);
 
-        return $members ? ['id' => $members[0]['id'], 'name' => implode('، ', array_column($members, 'name'))] : null;
+        if (!$members) {
+            return null;
+        }
+        // Given to every member (more than one): «الكل», not the whole list
+        $all = count($members) > 1 && count($members) >= $this->membersCount();
+
+        return ['id' => $members[0]['id'], 'name' => $all ? 'الكل' : implode('، ', array_column($members, 'name'))];
+    }
+
+    /** How many members a task can be given to (as /tasks/users lists them), counted once */
+    private ?int $membersCount = null;
+
+    private function membersCount(): int
+    {
+        return $this->membersCount ??= \App\Models\User::query()->count();
     }
 
     private function presentTemplate(Task $t): array
