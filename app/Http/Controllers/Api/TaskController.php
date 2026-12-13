@@ -357,6 +357,7 @@ class TaskController extends Controller
         $message = TaskMessage::create([
             'task_id' => $task->id, 'user_id' => $request->user()->id, 'body' => $data['body'] ?? null,
             'audio_path' => $request->hasFile('audio') ? $this->storeAudio($request, 'chat_' . $task->id) : null,
+            'wave' => $request->hasFile('audio') ? $this->waveOf($request->input('wave')) : null,
         ]);
         $this->markRead($request, $task);
         ChatVersion::bump($task->id);
@@ -414,6 +415,7 @@ class TaskController extends Controller
             'body' => $m->body,
             // A voice message: its recording to listen to
             'audio_url' => $m->audio_path,
+            'wave' => $m->wave,
             'status' => $m->status,
             'by' => $m->user?->name,
             'mine' => (int) $m->user_id === (int) $request->user()->id,
@@ -422,6 +424,18 @@ class TaskController extends Controller
             'ts' => $m->created_at?->getTimestampMs(),
             'edited' => $m->edited_at !== null,
         ];
+    }
+
+    /** A voice message's waveform as sent (JSON, numbers 0..1): at most 64 of them, each kept in 0..1 (none: null) */
+    private function waveOf(mixed $raw): ?array
+    {
+        $wave = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($wave) || !$wave) {
+            return null;
+        }
+        $wave = array_slice(array_values(array_filter($wave, 'is_numeric')), 0, 64);
+
+        return $wave ? array_map(fn ($v) => round(min(max((float) $v, 0), 1), 2), $wave) : null;
     }
 
     /** A recording sent (a voice note's, a voice message's): kept in public/uploads/tasks, its link */

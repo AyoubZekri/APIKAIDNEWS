@@ -11,6 +11,8 @@ return new class extends Migration
     {
         Schema::table('task_messages', function (Blueprint $table) {
             $table->string('audio_path')->nullable()->after('body');
+            // Its waveform, as recorded (loudness of each part, 0..1): drawn in the message
+            $table->json('wave')->nullable()->after('audio_path');
             $table->timestamp('edited_at')->nullable()->after('status');
         });
     }
@@ -18,7 +20,7 @@ return new class extends Migration
     public function down(): void
     {
         Schema::table('task_messages', function (Blueprint $table) {
-            $table->dropColumn(['audio_path', 'edited_at']);
+            $table->dropColumn(['audio_path', 'wave', 'edited_at']);
         });
     }
 };

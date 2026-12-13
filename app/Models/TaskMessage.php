@@ -7,9 +7,9 @@ use Illuminate\Database\Eloquent\Model;
 /** A message in a task's conversation, or a status change written in it (status set) */
 class TaskMessage extends Model
 {
-    protected $fillable = ['task_id', 'user_id', 'body', 'audio_path', 'status', 'edited_at'];
+    protected $fillable = ['task_id', 'user_id', 'body', 'audio_path', 'wave', 'status', 'edited_at'];
 
-    protected $casts = ['edited_at' => 'datetime'];
+    protected $casts = ['edited_at' => 'datetime', 'wave' => 'array'];
 
     /** A voice message: its file (public/uploads/tasks), removed */
     public function forgetAudio(): void
