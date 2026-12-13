@@ -78,6 +78,14 @@ class TaskController extends Controller
     /** The appointments (linked to an event, or periodic) */
     public function templates(Request $request)
     {
+        // ?mine=1: the appointments one added for oneself (no right needed)
+        if ($request->boolean('mine')) {
+            $own = Task::with(['assignee:id,first_name,last_name', 'members:users.id,users.first_name,users.last_name', 'creator:id,first_name,last_name'])
+                ->withCount(['children as tasks_count'])->where('is_template', true)->where('created_by', $request->user()->id)->latest('id')->get()
+                ->filter(fn (Task $t) => $this->isOwn($t, $request))->values();
+
+            return response()->json(['data' => $own->map(fn ($t) => $this->presentTemplate($t))]);
+        }
         $this->allow($request, 'view', 'appointments');
         $query = Task::with(['assignee:id,first_name,last_name', 'members:users.id,users.first_name,users.last_name', 'creator:id,first_name,last_name'])
             ->withCount(['children as tasks_count'])
@@ -104,8 +112,8 @@ class TaskController extends Controller
     public function store(Request $request)
     {
         $kind = $request->input('kind');
-        // An appointment: the appointments' «add»; a voice note: «voice»; a task: «add»
-        $this->allow($request, $kind === 'voice' ? 'voice' : 'add', $kind === 'scheduled' ? 'appointments' : 'tasks');
+        // An appointment: the appointments' «add»; a voice note: «voice»; a task: «add» — without it, for oneself only
+        $this->allowOrOwn($request, $kind === 'voice' ? 'voice' : 'add', $kind === 'scheduled' ? 'appointments' : 'tasks', null, $this->assigneeIds($request, (int) $request->input('assignee_id')));
         $data = $this->validated($request, $kind === 'scheduled');
 
         // One task (or appointment) for every member chosen: the same status and conversation for all of them
@@ -160,7 +168,7 @@ class TaskController extends Controller
     public function update(Request $request)
     {
         $task = $this->visible(Task::findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
-        $this->allow($request, 'edit', $task->is_template ? 'appointments' : 'tasks');
+        $this->allowOrOwn($request, 'edit', $task->is_template ? 'appointments' : 'tasks', $task, $this->assigneeIds($request, (int) $request->input('assignee_id')));
         Leaders::guardEdit($request->user(), $task->created_at);
         $kind = (string) $request->input('kind');
         $switchable = !$task->is_template && in_array($task->kind, ['normal', 'urgent'], true);
@@ -279,7 +287,7 @@ class TaskController extends Controller
     public function destroy(Request $request)
     {
         $task = $this->visible(Task::findOrFail($request->validate(['id' => 'required|integer'])['id']), $request);
-        $this->allow($request, 'delete', $task->is_template ? 'appointments' : 'tasks');
+        $this->allowOrOwn($request, 'delete', $task->is_template ? 'appointments' : 'tasks', $task);
         Leaders::guardEdit($request->user(), $task->created_at);
         // An appointment: erased; a task: marked deleted (not made again by what made it)
         $task->is_template ? $task->forceDelete() : $task->delete();
@@ -292,8 +300,10 @@ class TaskController extends Controller
     {
         $data = $request->validate(['ids' => 'required|array|min:1', 'ids.*' => 'integer', 'templates' => 'sometimes|boolean']);
         $templates = (bool) ($data['templates'] ?? false);
-        $this->allow($request, 'delete', $templates ? 'appointments' : 'tasks');
+        // Without the right: one's own only
+        $mayAll = RolePermissions::can($request->user(), $templates ? 'appointments' : 'tasks', 'delete');
         $deleted = Leaders::limitTasks(Task::where('is_template', $templates)->whereIn('id', $data['ids']), $request->user())->get()
+            ->filter(fn (Task $t) => $mayAll || $this->isOwn($t, $request))
             // A leader: only the ones added in the last ten minutes
             ->filter(fn (Task $t) => Leaders::canEdit($request->user(), $t->created_at))->each(fn (Task $t) => $t->is_template ? $t->forceDelete() : $t->delete())->count();
 
@@ -498,6 +508,28 @@ class TaskController extends Controller
     }
 
     /** The home page's tasks (tasks.*) or the appointments page (appointments.*) */
+    /** Added by this member, for them alone */
+    private function isOwn(Task $task, Request $request): bool
+    {
+        $me = (int) $request->user()?->id;
+
+        return $me && (int) $task->created_by === $me && $task->memberIds() === [$me];
+    }
+
+    /**
+     * The right, or without it one's own: a task (an appointment) added by this member for them alone, given (still)
+     * to them alone ($members: who it is given to now)
+     */
+    private function allowOrOwn(Request $request, string $action, string $module, ?Task $task, ?array $members = null): void
+    {
+        if (RolePermissions::can($request->user(), $module, $action)) {
+            return;
+        }
+        $me = (int) $request->user()->id;
+        $alone = fn (array $ids) => array_values(array_unique(array_map('intval', $ids))) === [$me];
+        abort_unless(($task === null || $this->isOwn($task, $request)) && ($members === null || $alone($members)), 403, 'ليست لديك صلاحية');
+    }
+
     private function allow(Request $request, string $action, string $module = 'tasks'): void
     {
         abort_unless(RolePermissions::can($request->user(), $module, $action), 403, 'ليست لديك صلاحية');
@@ -548,6 +580,8 @@ class TaskController extends Controller
             'created_at' => $this->local($t->created_at),
             // A leader: edited or deleted until then only (ms)
             'editable_until' => Leaders::editableUntil(request()->user(), $t->created_at),
+            // Added by this member for themself alone (edited or deleted by them without the rights)
+            'own' => $this->isOwn($t, request()),
         ];
     }
 
@@ -636,6 +670,8 @@ class TaskController extends Controller
             'created_at' => $this->local($t->created_at),
             // A leader: edited or deleted until then only (ms)
             'editable_until' => Leaders::editableUntil(request()->user(), $t->created_at),
+            // Added by this member for themself alone (edited or deleted by them without the rights)
+            'own' => $this->isOwn($t, request()),
         ];
     }
 }
