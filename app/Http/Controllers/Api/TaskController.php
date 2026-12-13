@@ -343,24 +343,21 @@ class TaskController extends Controller
             'task' => $this->present($this->tasks()->find($task->id)),
             'version' => ChatVersion::current($task->id),
             'seen_ts' => $other?->getTimestampMs(),
-            'data' => $messages->map(fn ($m) => [
-                'id' => $m->id,
-                'body' => $m->body,
-                'status' => $m->status,
-                'by' => $m->user?->name,
-                'mine' => (int) $m->user_id === (int) $request->user()->id,
-                'from_assignee' => $m->user_id !== null && in_array((int) $m->user_id, $memberIds, true),
-                'at' => $this->local($m->created_at),
-                'ts' => $m->created_at?->getTimestampMs(),
-            ]),
+            'data' => $messages->map(fn ($m) => $this->presentMessage($m, $request, $memberIds)),
         ]);
     }
 
     public function send(Request $request)
     {
         $task = $this->reachable($request);
-        $data = $request->validate(['body' => 'required|string|max:3000'], ['body.required' => 'اكتب الرسالة']);
-        $message = TaskMessage::create(['task_id' => $task->id, 'user_id' => $request->user()->id, 'body' => $data['body']]);
+        $data = $request->validate(
+            ['body' => 'required_without:audio|nullable|string|max:3000', 'audio' => 'nullable|file|max:15360'],
+            ['body.required_without' => 'اكتب الرسالة', 'audio.max' => 'التسجيل أطول من اللازم'],
+        );
+        $message = TaskMessage::create([
+            'task_id' => $task->id, 'user_id' => $request->user()->id, 'body' => $data['body'] ?? null,
+            'audio_path' => $request->hasFile('audio') ? $this->storeAudio($request, 'chat_' . $task->id) : null,
+        ]);
         $this->markRead($request, $task);
         ChatVersion::bump($task->id);
         // Everyone in the conversation (its member, who gave it, who wrote in it), but who wrote this and who has it open
@@ -368,16 +365,79 @@ class TaskController extends Controller
             collect([...$task->memberIds(), $task->created_by])->merge($task->messages()->whereNotNull('user_id')->distinct()->pluck('user_id'))
                 ->filter(fn ($id) => $id && !ChatVersion::isViewing($task->id, (int) $id) && !Leaders::hides($task, (int) $id)),
             'رسالة من ' . $request->user()->name,
-            $data['body'],
+            $message->body ?: '🎤 رسالة صوتية',
             ['task_id' => $task->id],
             $request->user()->id,
         );
 
-        return response()->json(['data' => [
-            'id' => $message->id, 'body' => $message->body, 'status' => null, 'by' => $request->user()->name, 'mine' => true,
-            'from_assignee' => $task->isAssignee($request->user()), 'at' => $this->local($message->created_at),
-            'ts' => $message->created_at?->getTimestampMs(),
-        ]], 201);
+        return response()->json(['data' => $this->presentMessage($message, $request, $task->memberIds())], 201);
+    }
+
+    /** One's own message, its text changed (a voice message or a status change: not) */
+    public function editMessage(Request $request)
+    {
+        $data = $request->validate(['id' => 'required|integer', 'body' => 'required|string|max:3000'], ['body.required' => 'اكتب الرسالة']);
+        $message = $this->ownMessage($request, (int) $data['id']);
+        abort_if($message->audio_path !== null, 422, 'لا يمكن تعديل رسالة صوتية');
+        $message->update(['body' => $data['body'], 'edited_at' => now()]);
+        ChatVersion::bump($message->task_id);
+
+        return response()->json(['data' => $this->presentMessage($message, $request, $message->task->memberIds())]);
+    }
+
+    /** One's own message, gone for everyone (its recording too) */
+    public function deleteMessage(Request $request)
+    {
+        $message = $this->ownMessage($request, (int) $request->validate(['id' => 'required|integer'])['id']);
+        $message->forgetAudio();
+        $message->delete();
+        ChatVersion::bump($message->task_id);
+
+        return response()->json(['message' => 'تم الحذف']);
+    }
+
+    /** A message written by this member, in a conversation they can still open (not a status change) */
+    private function ownMessage(Request $request, int $id): TaskMessage
+    {
+        $message = TaskMessage::whereNull('status')->findOrFail($id);
+        abort_unless((int) $message->user_id === (int) $request->user()->id, 403, 'ليست لديك صلاحية');
+        $request->merge(['id' => $message->task_id]);
+        $this->reachable($request);
+
+        return $message;
+    }
+
+    private function presentMessage(TaskMessage $m, Request $request, array $memberIds): array
+    {
+        return [
+            'id' => $m->id,
+            'body' => $m->body,
+            // A voice message: its recording to listen to
+            'audio_url' => $m->audio_path,
+            'status' => $m->status,
+            'by' => $m->user?->name,
+            'mine' => (int) $m->user_id === (int) $request->user()->id,
+            'from_assignee' => $m->user_id !== null && in_array((int) $m->user_id, $memberIds, true),
+            'at' => $this->local($m->created_at),
+            'ts' => $m->created_at?->getTimestampMs(),
+            'edited' => $m->edited_at !== null,
+        ];
+    }
+
+    /** A recording sent (a voice note's, a voice message's): kept in public/uploads/tasks, its link */
+    private function storeAudio(Request $request, string $prefix): string
+    {
+        $file = $request->file('audio');
+        $ext = strtolower($file->getClientOriginalExtension()) ?: 'webm';
+        $ext = in_array($ext, ['webm', 'ogg', 'mp4', 'm4a', 'aac', 'wav', 'mp3'], true) ? $ext : 'webm';
+        $folder = public_path('uploads/tasks');
+        if (!file_exists($folder)) {
+            mkdir($folder, 0755, true);
+        }
+        $name = $prefix . '_' . time() . '_' . bin2hex(random_bytes(3)) . '.' . $ext;
+        $file->move($folder, $name);
+
+        return asset('uploads/tasks/' . $name);
     }
 
     // ── Helpers ──
@@ -571,7 +631,7 @@ class TaskController extends Controller
             'seen' => $t->assignee_seen_at !== null,
             'unread' => (int) ($t->unread ?? 0),
             'last_message' => $last ? [
-                'body' => $last->body,
+                'body' => $last->body ?? ($last->audio_path ? '🎤 رسالة صوتية' : null),
                 'status' => $last->status,
                 'by' => $last->user?->name,
                 'at' => $this->local($last->created_at),
