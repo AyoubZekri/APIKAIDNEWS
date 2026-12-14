@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\ChatVersion;
 use App\Services\Push;
 use App\Services\Leaders;
+use App\Services\PrivateTasks;
 use App\Services\RolePermissions;
 use App\Services\TaskSchedule;
 use Illuminate\Http\Request;
@@ -138,7 +139,7 @@ class TaskController extends Controller
         $task = Task::create([
             'title' => $data['title'], 'details' => $data['details'] ?? null, 'kind' => $data['kind'], 'nature' => $data['nature'],
             'assignee_id' => $members[0], 'created_by' => $request->user()->id,
-            'due_at' => $data['due_at'] ?? null, 'status' => 'new',
+            'due_at' => $data['due_at'] ?? null, 'status' => 'new', 'is_private' => $request->boolean('is_private'),
         ]);
         $task->setMembers($members);
         $this->saveAudio($request, $task);
@@ -198,6 +199,9 @@ class TaskController extends Controller
             $fields += ['alert_at' => $dates['alert_at'] ?? null, 'due_at' => $dates['due_at'] ?? null];
         } elseif ($switchable) {
             $fields += ['kind' => $kind, 'due_at' => $kind === 'normal' ? ($data['due_at'] ?? null) : null];
+        }
+        if ($request->has('is_private')) {
+            $fields['is_private'] = $request->boolean('is_private');
         }
         $task->update($fields);
         $added = $task->setMembers($members);
@@ -302,7 +306,7 @@ class TaskController extends Controller
         $templates = (bool) ($data['templates'] ?? false);
         // Without the right: one's own only
         $mayAll = RolePermissions::can($request->user(), $templates ? 'appointments' : 'tasks', 'delete');
-        $deleted = Leaders::limitTasks(Task::where('is_template', $templates)->whereIn('id', $data['ids']), $request->user())->get()
+        $deleted = PrivateTasks::limit(Leaders::limitTasks(Task::where('is_template', $templates)->whereIn('id', $data['ids']), $request->user()), $request->user())->get()
             ->filter(fn (Task $t) => $mayAll || $this->isOwn($t, $request))
             // A leader: only the ones added in the last ten minutes
             ->filter(fn (Task $t) => Leaders::canEdit($request->user(), $t->created_at))->each(fn (Task $t) => $t->is_template ? $t->forceDelete() : $t->delete())->count();
@@ -364,7 +368,7 @@ class TaskController extends Controller
         // Everyone in the conversation (its member, who gave it, who wrote in it), but who wrote this and who has it open
         Push::send(
             collect([...$task->memberIds(), $task->created_by])->merge($task->messages()->whereNotNull('user_id')->distinct()->pluck('user_id'))
-                ->filter(fn ($id) => $id && !ChatVersion::isViewing($task->id, (int) $id) && !Leaders::hides($task, (int) $id)),
+                ->filter(fn ($id) => $id && !ChatVersion::isViewing($task->id, (int) $id) && !Leaders::hides($task, (int) $id) && !PrivateTasks::hides($task, (int) $id)),
             'رسالة من ' . $request->user()->name,
             $message->body ?: '🎤 رسالة صوتية',
             ['task_id' => $task->id],
@@ -462,14 +466,14 @@ class TaskController extends Controller
             ->where('is_template', false)
             ->latest('id');
 
-        // A leader's tasks: theirs alone
-        return Leaders::limitTasks($query, request()->user());
+        // A leader's tasks: theirs alone; a private task: its members, who gave it, the leaders
+        return PrivateTasks::limit(Leaders::limitTasks($query, request()->user()), request()->user());
     }
 
     /** A leader's task (or appointment): as if it did not exist, for anyone but them */
     private function visible(Task $task, Request $request): Task
     {
-        abort_if(Leaders::hides($task, $request->user()), 404);
+        abort_if(Leaders::hides($task, $request->user()) || PrivateTasks::hides($task, $request->user()), 404);
 
         return $task;
     }
@@ -628,6 +632,8 @@ class TaskController extends Controller
             'audio_url' => $t->audio_path,
             'kind' => $t->kind,
             'nature' => $t->nature,
+            // «مهمة خاصة»: its members, who gave it and the leaders only
+            'is_private' => (bool) $t->is_private,
             'status' => $t->status,
             // Not a status anyone picks: the deadline passed and it is not finished
             'overdue' => $t->isOpen() && $t->due_at !== null && $t->due_at->lt($now),

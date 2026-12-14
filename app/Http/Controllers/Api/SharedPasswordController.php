@@ -8,7 +8,7 @@ use App\Services\RolePermissions;
 use Illuminate\Http\Request;
 
 /**
- * «كلمات المرور»: the team's shared accounts. The list never carries the passwords: each is asked for alone
+ * «كلمات المرور»: the team's shared passwords, each with what it is for. The list never carries the passwords: each is asked for alone
  * (/passwords/reveal), when it is shown or copied. Permission «passwords»: view (see and reveal), add, edit, delete.
  */
 class SharedPasswordController extends Controller
@@ -16,7 +16,7 @@ class SharedPasswordController extends Controller
     public function index(Request $request)
     {
         RolePermissions::require($request->user(), [['passwords', 'view']]);
-        $list = SharedPassword::with('editor:id,first_name,last_name')->orderBy('title')->get();
+        $list = SharedPassword::orderBy('title')->get();
 
         return response()->json(['data' => $list->map(fn ($p) => $this->present($p))]);
     }
@@ -36,7 +36,7 @@ class SharedPasswordController extends Controller
         $data = $this->validated($request, true);
         $item = SharedPassword::create($data + ['created_by' => $request->user()->id, 'updated_by' => $request->user()->id]);
 
-        return response()->json(['data' => $this->present($item->load('editor'))]);
+        return response()->json(['data' => $this->present($item)]);
     }
 
     /** An empty password keeps the old one */
@@ -50,7 +50,7 @@ class SharedPasswordController extends Controller
         }
         $item->update($data + ['updated_by' => $request->user()->id]);
 
-        return response()->json(['data' => $this->present($item->load('editor'))]);
+        return response()->json(['data' => $this->present($item)]);
     }
 
     public function destroy(Request $request)
@@ -65,10 +65,7 @@ class SharedPasswordController extends Controller
     {
         return $request->validate([
             'title' => 'required|string|max:120',
-            'username' => 'nullable|string|max:190',
             'password' => ($new ? 'required' : 'nullable') . '|string|max:500',
-            'url' => 'nullable|string|max:255',
-            'note' => 'nullable|string|max:500',
         ]);
     }
 
@@ -77,11 +74,6 @@ class SharedPasswordController extends Controller
         return [
             'id' => $p->id,
             'title' => $p->title,
-            'username' => $p->username,
-            'url' => $p->url,
-            'note' => $p->note,
-            'updated_by' => $p->editor ? ['id' => $p->editor->id, 'name' => $p->editor->name] : null,
-            'updated_at' => $p->updated_at?->getTimestampMs(),
         ];
     }
 }

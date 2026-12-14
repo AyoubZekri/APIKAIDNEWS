@@ -28,7 +28,7 @@ class Task extends Model
     public const DATED = ['once', 'single'];
 
     protected $fillable = [
-        'title', 'details', 'audio_path', 'kind', 'nature', 'assignee_id', 'created_by',
+        'title', 'details', 'audio_path', 'kind', 'nature', 'is_private', 'assignee_id', 'created_by',
         'is_template', 'schedule', 'event_type', 'repeat', 'repeat_day', 'once_at', 'alert_offset', 'due_offset', 'last_run_on',
         'template_id', 'source_ref', 'event_label', 'alert_at', 'due_at', 'status', 'done_at',
         'assignee_seen_at', 'assignee_read_at', 'managers_read_at', 'pushed_at',
@@ -36,6 +36,7 @@ class Task extends Model
 
     protected $casts = [
         'is_template' => 'boolean',
+        'is_private' => 'boolean',
         'repeat_day' => 'integer',
         'alert_offset' => 'integer',
         'due_offset' => 'integer',
