@@ -70,6 +70,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/reception/update', [App\Http\Controllers\Api\ReceptionController::class, 'update']);
     Route::post('/reception/delete', [App\Http\Controllers\Api\ReceptionController::class, 'destroy']);
     Route::post('/reception/answer', [App\Http\Controllers\Api\ReceptionController::class, 'answer']);
+    // «كلمات المرور»: the team's shared accounts (the passwords encrypted, one revealed at a time)
+    Route::get('/passwords', [App\Http\Controllers\Api\SharedPasswordController::class, 'index']);
+    Route::post('/passwords/reveal', [App\Http\Controllers\Api\SharedPasswordController::class, 'reveal']);
+    Route::post('/passwords/create', [App\Http\Controllers\Api\SharedPasswordController::class, 'store']);
+    Route::post('/passwords/update', [App\Http\Controllers\Api\SharedPasswordController::class, 'update']);
+    Route::post('/passwords/delete', [App\Http\Controllers\Api\SharedPasswordController::class, 'destroy']);
 
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);
