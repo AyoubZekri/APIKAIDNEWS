@@ -27,14 +27,19 @@ class ReceptionController extends Controller
             : ReceptionVersion::member((int) $request->query('user'))]);
     }
 
-    /** The desk: one day's visitors (today by default), the newest first; without its permission, only one's own */
+    /**
+     * The desk: today's visitors and the archive (the last 30 days, at most 300), the newest first; one day with
+     * ?date=; without its permission, only one's own
+     */
     public function index(Request $request)
     {
         $desk = RolePermissions::canAny($request->user(), [['reception', 'view'], ['reception', 'register']]);
-        $day = $request->date('date') ?? now();
+        $day = $request->date('date');
         $visits = ReceptionVisit::with(['member:id,first_name,last_name,position,photo', 'creator:id,first_name,last_name'])
             ->when(!$desk, fn ($q) => $q->where('member_id', $request->user()->id))
-            ->whereDate('created_at', $day->toDateString())->latest('id')->get();
+            ->when($day, fn ($q) => $q->whereDate('created_at', $day->toDateString()),
+                fn ($q) => $q->where('created_at', '>=', now()->subDays(30)->startOfDay())->limit(300))
+            ->latest()->latest('id')->get();
 
         return response()->json(['data' => $visits->map(fn ($v) => $this->present($v))]);
     }
@@ -88,6 +93,33 @@ class ReceptionController extends Controller
         $visit->update(['member_id' => $data['member_id'], 'status' => 'pending', 'reply' => null, 'answered_at' => null, 'reminded_at' => null]);
         ReceptionVersion::bump($old);
         $this->announce($visit, $request->user()->id);
+
+        return response()->json(['data' => $this->present($visit->load('member', 'creator'))]);
+    }
+
+    /**
+     * Editing a visit: the visitor's name, why, and the member asked (another member: asked again, as a new visit for
+     * them; the one before is told it is gone)
+     */
+    public function update(Request $request)
+    {
+        RolePermissions::require($request->user(), [['reception', 'register']]);
+        $data = $request->validate([
+            'id' => 'required|integer',
+            'visitor_name' => 'required|string|max:120',
+            'reason' => 'nullable|string|max:200',
+            'member_id' => 'required|integer|exists:users,id',
+        ]);
+        $visit = ReceptionVisit::findOrFail($data['id']);
+        $old = $visit->member_id;
+        $visit->fill(['visitor_name' => $data['visitor_name'], 'reason' => $data['reason'] ?? null]);
+        if ((int) $data['member_id'] !== (int) $old) {
+            $visit->fill(['member_id' => $data['member_id'], 'status' => 'pending', 'reply' => null, 'answered_at' => null, 'reminded_at' => null]);
+        }
+        $visit->save();
+        ReceptionVersion::bump($old);
+        if ((int) $data['member_id'] !== (int) $old) $this->announce($visit, $request->user()->id);
+        else ReceptionVersion::bump($visit->member_id);
 
         return response()->json(['data' => $this->present($visit->load('member', 'creator'))]);
     }

@@ -67,6 +67,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/reception/create', [App\Http\Controllers\Api\ReceptionController::class, 'store']);
     Route::post('/reception/remind', [App\Http\Controllers\Api\ReceptionController::class, 'remind']);
     Route::post('/reception/transfer', [App\Http\Controllers\Api\ReceptionController::class, 'transfer']);
+    Route::post('/reception/update', [App\Http\Controllers\Api\ReceptionController::class, 'update']);
     Route::post('/reception/delete', [App\Http\Controllers\Api\ReceptionController::class, 'destroy']);
     Route::post('/reception/answer', [App\Http\Controllers\Api\ReceptionController::class, 'answer']);
 
