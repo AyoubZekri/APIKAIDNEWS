@@ -71,13 +71,14 @@ class ReceptionController extends Controller
         return response()->json(['data' => $this->present($visit->load('member', 'creator'))], 201);
     }
 
-    /** No answer yet: told again */
+    /** No answer yet, or told to wait: the member told again (waiting for their answer again) */
     public function remind(Request $request)
     {
         RolePermissions::require($request->user(), [['reception', 'register']]);
         $visit = ReceptionVisit::findOrFail((int) $request->input('id'));
-        abort_unless($visit->status === 'pending', 422, 'تمت الإجابة على هذه الزيارة');
-        $visit->update(['reminded_at' => now()]);
+        // Waiting for an answer, or told to wait (sent again: waiting for their answer again)
+        abort_unless(in_array($visit->status, ['pending', 'wait'], true), 422, 'تمت الإجابة على هذه الزيارة');
+        $visit->update(['status' => 'pending', 'reply' => null, 'answered_at' => null, 'reminded_at' => now()]);
         $this->announce($visit, $request->user()->id, true);
 
         return response()->json(['data' => $this->present($visit->load('member', 'creator'))]);
