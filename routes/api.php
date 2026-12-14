@@ -17,6 +17,9 @@ Route::get('/alerts/version', fn () => response()->json(['version' => \App\Servi
 // One task's conversation: "has it changed?" (an open chat asks every few seconds; nothing private in it)
 Route::get('/tasks/chat-version', [TaskController::class, 'chatVersion']);
 
+// «الاستقبال»: "has anything changed?" for a member or the desk (only a number)
+Route::get('/reception/version', [App\Http\Controllers\Api\ReceptionController::class, 'version']);
+
 Route::middleware('auth:sanctum')->group(function () {
     // The Android app's phone: its Firebase token (null: signed out, no more notifications)
     Route::post('/me/push-token', [App\Http\Controllers\Api\PushTokenController::class, 'store']);
@@ -56,6 +59,16 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/tasks/messages/update', [\App\Http\Controllers\Api\TaskController::class, 'editMessage']);
     Route::post('/tasks/messages/delete', [\App\Http\Controllers\Api\TaskController::class, 'deleteMessage']);
     Route::post('/tasks/messages/send', [TaskController::class, 'send']);
+
+    // «الاستقبال»: the desk's visitors, and a member's answer
+    Route::get('/reception', [App\Http\Controllers\Api\ReceptionController::class, 'index']);
+    Route::get('/reception/members', [App\Http\Controllers\Api\ReceptionController::class, 'members']);
+    Route::get('/reception/mine', [App\Http\Controllers\Api\ReceptionController::class, 'mine']);
+    Route::post('/reception/create', [App\Http\Controllers\Api\ReceptionController::class, 'store']);
+    Route::post('/reception/remind', [App\Http\Controllers\Api\ReceptionController::class, 'remind']);
+    Route::post('/reception/transfer', [App\Http\Controllers\Api\ReceptionController::class, 'transfer']);
+    Route::post('/reception/delete', [App\Http\Controllers\Api\ReceptionController::class, 'destroy']);
+    Route::post('/reception/answer', [App\Http\Controllers\Api\ReceptionController::class, 'answer']);
 
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);
