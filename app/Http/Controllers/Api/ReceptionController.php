@@ -27,12 +27,13 @@ class ReceptionController extends Controller
             : ReceptionVersion::member((int) $request->query('user'))]);
     }
 
-    /** The desk: one day's visitors (today by default), the newest first */
+    /** The desk: one day's visitors (today by default), the newest first; without its permission, only one's own */
     public function index(Request $request)
     {
-        RolePermissions::require($request->user(), [['reception', 'view'], ['reception', 'register']]);
+        $desk = RolePermissions::canAny($request->user(), [['reception', 'view'], ['reception', 'register']]);
         $day = $request->date('date') ?? now();
         $visits = ReceptionVisit::with(['member:id,first_name,last_name,position,photo', 'creator:id,first_name,last_name'])
+            ->when(!$desk, fn ($q) => $q->where('member_id', $request->user()->id))
             ->whereDate('created_at', $day->toDateString())->latest('id')->get();
 
         return response()->json(['data' => $visits->map(fn ($v) => $this->present($v))]);
@@ -126,7 +127,7 @@ class ReceptionController extends Controller
         $visit->update(['status' => $data['status'], 'reply' => $data['reply'] ?? null, 'answered_at' => now()]);
         ReceptionVersion::bump($visit->member_id);
 
-        $word = ['enter' => '✅ يدخل', 'wait' => '⏳ ينتظر 5 دقائق', 'refuse' => '❌ لا يدخل'][$data['status']];
+        $word = ['enter' => '✅ يدخل', 'wait' => '⏳ ينتظر', 'refuse' => '❌ لا يدخل'][$data['status']];
         Push::send($visit->created_by, 'ردّ ' . $request->user()->name, $visit->visitor_name . ': ' . $word
             . (!empty($data['reply']) ? ' — ' . $data['reply'] : ''), ['type' => 'visit_answer', 'link' => '/reception'], $request->user()->id);
 
