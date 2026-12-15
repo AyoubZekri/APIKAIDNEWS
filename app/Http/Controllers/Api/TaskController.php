@@ -634,6 +634,8 @@ class TaskController extends Controller
             'nature' => $t->nature,
             // «مهمة خاصة»: its members, who gave it and the leaders only
             'is_private' => (bool) $t->is_private,
+            // A voice reminder: its author's, for them alone
+            'is_reminder' => $t->kind === 'voice' && (bool) $t->is_private && $t->memberIds() === [(int) $t->created_by],
             'status' => $t->status,
             // Not a status anyone picks: the deadline passed and it is not finished
             'overdue' => $t->isOpen() && $t->due_at !== null && $t->due_at->lt($now),
