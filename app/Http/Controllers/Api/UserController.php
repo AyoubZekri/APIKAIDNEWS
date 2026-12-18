@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\Leaders;
 use App\Services\RolePermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -155,15 +156,20 @@ class UserController extends Controller
         return response()->json(['status' => 'success', 'password' => $plain]);
     }
 
-    /** A user's own permissions, in place of their role's (null: back to the role's) */
+    /**
+     * A user's own permissions, in place of their role's (null: back to the role's). Nobody changes their own, except
+     * «القائد»: theirs are theirs to set (even without the roles' right).
+     */
     public function permissions(Request $request)
     {
         $actor = $request->user();
-        if (!RolePermissions::can($actor, 'usersAndRoles', 'editRoles')) {
+        $data = $request->validate(['id' => 'required|integer|exists:users,id', 'permissions' => 'nullable|string']);
+        $self = (int) $data['id'] === (int) $actor->id;
+        $leaderSelf = $self && Leaders::isLeader($actor);
+        if (!$leaderSelf && !RolePermissions::can($actor, 'usersAndRoles', 'editRoles')) {
             return response()->json(['message' => 'ليست لديك صلاحية تعديل الأدوار'], 403);
         }
-        $data = $request->validate(['id' => 'required|integer|exists:users,id', 'permissions' => 'nullable|string']);
-        if ((int) $data['id'] === (int) $actor->id) {
+        if ($self && !$leaderSelf) {
             return response()->json(['message' => 'لا يمكنك تغيير صلاحياتك بنفسك'], 422);
         }
         $user = User::findOrFail($data['id']);
