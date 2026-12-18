@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -11,8 +12,29 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class Coverage extends Model
 {
-    /** Its task's alert: two hours before it starts */
-    public const ALERT_BEFORE = 120;
+    /** Its reminders (a push, and an alert on the computer): 24 hours, then one hour, before it starts (minutes) */
+    public const REMINDERS = [1440, 60];
+
+    /** When it starts: its day, at its slot's start */
+    public function startsAt(): Carbon
+    {
+        $slot = $this->slot ?? ProgramSlot::ofGroup(null)->first();
+
+        return Carbon::parse($this->date->toDateString() . ' ' . ($slot?->start_time ?? '00:00'));
+    }
+
+    /** Its next reminder after $now: 24 hours before, else one hour before (both passed: the last, at once) */
+    public static function nextReminder(Carbon $start, Carbon $now): Carbon
+    {
+        foreach (self::REMINDERS as $minutes) {
+            $at = $start->copy()->subMinutes($minutes);
+            if ($at->gt($now)) {
+                return $at;
+            }
+        }
+
+        return $start->copy()->subMinutes(self::REMINDERS[count(self::REMINDERS) - 1]);
+    }
 
     /** Its state: none (to come), done («تمّت») or cancelled («أُلغيت»); done_at / done_by: when and who set it */
     public const STATES = ['done', 'cancelled'];

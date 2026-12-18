@@ -23,10 +23,13 @@ use Illuminate\Support\Carbon;
  */
 class CoverageController extends Controller
 {
-    /** The days asked (a month's week, at most two months): the slots, the members, the coverages */
+    /**
+     * The days asked (a month's week, at most two months): the slots, the members, the coverages. Everyone may open
+     * it: without «view», only the coverages one is given (and one's own row).
+     */
     public function index(Request $request)
     {
-        RolePermissions::require($request->user(), [['coverages', 'view']]);
+        $all = RolePermissions::can($request->user(), 'coverages', 'view');
         $asked = $request->validate(['from' => 'required|date_format:Y-m-d', 'to' => 'required|date_format:Y-m-d|after_or_equal:from']);
         $from = Carbon::parse($asked['from'])->startOfDay();
         $to = Carbon::parse($asked['to'])->startOfDay();
@@ -42,11 +45,13 @@ class CoverageController extends Controller
             'slots' => $this->slots()->map(fn (ProgramSlot $s) => ['id' => $s->id, 'label' => $s->label, 'start_time' => $s->start_time, 'end_time' => $s->end_time])->values(),
             'members' => User::where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
                 ->whereNotIn('id', Leaders::hiddenFor($me))
+                ->when(!$all, fn ($q) => $q->whereKey($me->id))
                 ->orderBy('id')
                 ->get(['id', 'first_name', 'last_name', 'position', 'photo'])
                 ->map(fn (User $u) => ['id' => $u->id, 'name' => $u->name, 'position' => $u->position, 'photo' => $u->photo]),
             'data' => Coverage::with(['slot', 'doneBy:id,first_name,last_name', 'task:id,status'])
                 ->whereBetween('date', [$from->toDateString(), $to->toDateString()])
+                ->when(!$all, fn ($q) => $q->where('user_id', $me->id))
                 ->orderBy('date')->orderBy('id')
                 ->get()->map(fn (Coverage $c) => $this->present($c)),
         ]);
@@ -173,8 +178,8 @@ class CoverageController extends Controller
     }
 
     /**
-     * Its member's appointment: its name only, external, alerted two hours before, due at its slot's end. Made, or
-     * kept in step while unfinished (a finished one stays as it was).
+     * Its member's appointment: its name only, external, reminded 24 hours and one hour before, due at its slot's end.
+     * Made, or kept in step while unfinished (a finished one stays as it was).
      */
     private function syncTask(Coverage $c): void
     {
@@ -185,21 +190,23 @@ class CoverageController extends Controller
             'assignee_id' => $c->user_id,
             'nature' => 'external',
             'event_label' => $start->format('Y/m/d') . ' · ' . $start->format('H:i') . '–' . $end->format('H:i'),
-            'alert_at' => $start->copy()->subMinutes(Coverage::ALERT_BEFORE)->format('Y-m-d H:i:s'),
             'due_at' => $end->format('Y-m-d H:i:s'),
         ];
+        // Its next reminder (24 hours before, else one hour before)
+        $alertAt = Coverage::nextReminder($start, TaskSchedule::localNow())->format('Y-m-d H:i:s');
         $task = $c->task_id ? Task::find($c->task_id) : null;
         if ($task) {
             if ($task->isOpen()) {
-                // Its time or member changed: told again when its new alert comes
-                $moved = $task->alert_at?->format('Y-m-d H:i:s') !== $fields['alert_at'] || (int) $task->assignee_id !== (int) $c->user_id;
-                $task->update($fields + ($moved ? ['pushed_at' => null] : []));
+                // Its time or member changed: reminded again, from its next reminder
+                $moved = $task->event_label !== $fields['event_label'] || (int) $task->assignee_id !== (int) $c->user_id;
+                $task->update($fields + ($moved ? ['alert_at' => $alertAt, 'pushed_at' => null] : []));
                 $task->members()->sync([$c->user_id]);
             }
 
             return;
         }
         $task = Task::create($fields + [
+            'alert_at' => $alertAt,
             'kind' => 'scheduled',
             'created_by' => $c->created_by,
             // A one-time appointment («موعد») on the home page

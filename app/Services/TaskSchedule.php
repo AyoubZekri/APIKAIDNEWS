@@ -206,13 +206,32 @@ class TaskSchedule
             ->get()
             ->each(function (Task $task) {
                 $task->update(['pushed_at' => now()]);
-                // A coverage's appointment: «اقترب موعد تغطية» and its name
-                if (str_starts_with((string) $task->source_ref, 'single:coverage:')) {
-                    Push::send($task->memberIds(), 'اقترب موعد تغطية ' . $task->title, (string) $task->event_label, ['task_id' => $task->id]);
+                // A coverage's appointment: «اقترب موعد تغطية» and its name; 24 hours before, then one hour before
+                if (preg_match('/^single:coverage:(\d+)$/', (string) $task->source_ref, $m)) {
+                    self::coverageReminder($task, (int) $m[1]);
                     return;
                 }
                 Push::send($task->memberIds(), 'موعد', $task->title . ($task->event_label ? ' · ' . $task->event_label : ''), ['task_id' => $task->id]);
             });
+    }
+
+    /**
+     * A coverage's reminder: its push (when, and its time), then its next one — one hour before — as its task's
+     * alert (the computer's alert comes again with it).
+     */
+    private static function coverageReminder(Task $task, int $coverageId): void
+    {
+        $coverage = \App\Models\Coverage::with('slot')->find($coverageId);
+        $start = $coverage?->startsAt();
+        $left = $start ? (int) round(($start->getTimestamp() - self::localNow()->getTimestamp()) / 60) : null;
+        $when = $left === null ? '' : ($left > 120 ? 'بعد 24 ساعة' : ($left > 5 ? 'بعد ساعة' : 'الآن'));
+        Push::send($task->memberIds(), 'اقترب موعد تغطية ' . $task->title, implode(' · ', array_filter([$when, (string) $task->event_label])), ['task_id' => $task->id]);
+        if ($start) {
+            $next = \App\Models\Coverage::nextReminder($start, self::localNow());
+            if ($next->gt($task->alert_at ?? $next->copy()->subMinute())) {
+                $task->update(['alert_at' => $next->format('Y-m-d H:i:s'), 'pushed_at' => null]);
+            }
+        }
     }
 
     /**
