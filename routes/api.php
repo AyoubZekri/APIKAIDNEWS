@@ -76,6 +76,13 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/passwords/create', [App\Http\Controllers\Api\SharedPasswordController::class, 'store']);
     Route::post('/passwords/update', [App\Http\Controllers\Api\SharedPasswordController::class, 'update']);
     Route::post('/passwords/delete', [App\Http\Controllers\Api\SharedPasswordController::class, 'destroy']);
+    // «تقويم التغطيات»: each day's coverages (poster, activity, time, who), their reminders and evaluation
+    Route::get('/coverages', [App\Http\Controllers\Api\CoverageController::class, 'index']);
+    Route::get('/coverages/mine', [App\Http\Controllers\Api\CoverageController::class, 'mine']);
+    Route::post('/coverages/create', [App\Http\Controllers\Api\CoverageController::class, 'store']);
+    Route::post('/coverages/update', [App\Http\Controllers\Api\CoverageController::class, 'update']);
+    Route::post('/coverages/delete', [App\Http\Controllers\Api\CoverageController::class, 'destroy']);
+    Route::post('/coverages/evaluate', [App\Http\Controllers\Api\CoverageController::class, 'evaluate']);
 
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);

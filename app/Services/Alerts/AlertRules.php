@@ -154,4 +154,51 @@ class AlertRules
 
         return $out;
     }
+
+    // ── «تقويم التغطيات»: each of my coverages, once per reminder (a day before, an hour before… as it says) ──
+
+    /** «قبل يوم» / «قبل ساعتين» / «قبل 30 دقيقة» */
+    private static function before(int $minutes): string
+    {
+        if ($minutes % 1440 === 0) {
+            $d = intdiv($minutes, 1440);
+
+            return $d === 1 ? 'يوم' : ($d === 2 ? 'يومين' : "{$d} أيام");
+        }
+        if ($minutes % 60 === 0) {
+            $h = intdiv($minutes, 60);
+
+            return $h === 1 ? 'ساعة' : ($h === 2 ? 'ساعتين' : "{$h} ساعات");
+        }
+
+        return "{$minutes} دقيقة";
+    }
+
+    public function coverages(array $list): array
+    {
+        $out = [];
+        foreach ($list as $c) {
+            $start = $this->at($c['starts_at'] ?? null);
+            if (!$start || !empty($c['done']) || $start->lte($this->now)) {
+                continue;
+            }
+            $left = ($start->getTimestamp() - $this->now->getTimestamp()) / 60;
+            // The nearest reminder reached: one alert (the earlier ones, if missed, are not sent as well)
+            $due = array_values(array_filter(array_map('intval', $c['reminders'] ?? []), fn ($m) => $m > 0 && $left <= $m));
+            if (!$due) {
+                continue;
+            }
+            $m = min($due);
+            $out[] = self::alert(
+                "coverage:{$c['id']}:{$m}:{$c['starts_at']}",
+                'اقتراب موعد تغطية',
+                $c['title'] ?? 'تغطية',
+                self::join([$this->countdown($start), 'الساعة ' . $start->format('H:i'), self::day($start)]),
+                "/coverages?date={$start->toDateString()}",
+                'management'
+            );
+        }
+
+        return $out;
+    }
 }

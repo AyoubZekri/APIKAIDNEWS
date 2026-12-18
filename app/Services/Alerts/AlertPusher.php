@@ -26,6 +26,7 @@ class AlertPusher
     private const SECTIONS = [
         'tasks' => ['tasks'],
         'program' => ['tasks'],
+        'coverages' => ['coverages'],
     ];
 
     /** Saves that tell their own news (a chat message, a phone's token), or nothing anyone is alerted of */
@@ -147,6 +148,8 @@ class AlertPusher
         return array_merge(
             $safe('tasks', fn () => $r->myTasks($list($get('/tasks/mine'), 'data'))),
             $safe('tasks', fn () => $manage && $can('tasks') ? $r->managerTasks($list($get('/tasks'), 'data'), $me, $user->name) : []),
+            // «تقويم التغطيات»: mine, as their reminders come (a day, an hour before… as each one says)
+            $safe('coverages', fn () => $r->coverages($list($get('/coverages/mine'), 'data'))),
         );
     }
 
