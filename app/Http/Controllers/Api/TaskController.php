@@ -261,10 +261,24 @@ class TaskController extends Controller
 
         $task->update(['status' => $data['status'], 'done_at' => $data['status'] === 'done' ? now() : null, 'managers_read_at' => now()]);
         TaskMessage::create(['task_id' => $task->id, 'user_id' => $request->user()->id, 'status' => $data['status'], 'body' => $data['note'] ?? null]);
+        // A coverage's appointment: its coverage follows («منجزة» / «ملغاة», or none again)
+        $this->coverageFollows($task, $data['status'], $request->user()->id);
         ChatVersion::bump($task->id);
         Push::send($task->memberIds(), 'تغيّرت حالة المهمة', '«' . $task->title . '»: ' . (self::STATUS_WORDS[$data['status']] ?? $data['status']), ['task_id' => $task->id], $request->user()->id);
 
         return response()->json(['data' => $this->present($this->tasks()->find($task->id))]);
+    }
+
+    /** «التغطيات»: the coverage of a coverage's appointment takes its task's state */
+    private function coverageFollows(Task $task, string $status, int $by): void
+    {
+        if (!preg_match('/^single:coverage:(\d+)$/', (string) $task->source_ref, $m)) {
+            return;
+        }
+        $state = in_array($status, \App\Models\Coverage::STATES, true) ? $status : null;
+        \App\Models\Coverage::whereKey((int) $m[1])->update($state
+            ? ['status' => $state, 'done_at' => TaskSchedule::localNow(), 'done_by' => $by]
+            : ['status' => null, 'done_at' => null, 'done_by' => null]);
     }
 
     /** An appointment stopped (creates no more tasks) or started again */
