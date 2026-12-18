@@ -4,26 +4,37 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
-/** «تقويم التغطيات»: a coverage on its day, who covers it, its reminders and its evaluation */
+/**
+ * «تقويم التغطيات»: a coverage in the grid (as «الشبكة البرامجية»): its day, its member and its time slot, its poster
+ * and its name; its appointment's task (external, alerted two hours before), and its evaluation.
+ */
 class Coverage extends Model
 {
-    /** Reminded a day and an hour before, unless changed */
-    public const DEFAULT_REMINDERS = [1440, 60];
+    /** Its task's alert: two hours before it starts */
+    public const ALERT_BEFORE = 120;
 
-    protected $fillable = ['title', 'starts_at', 'poster_path', 'reminders', 'done', 'done_at', 'done_by', 'note', 'created_by'];
+    protected $fillable = ['title', 'date', 'user_id', 'slot_id', 'poster_path', 'done', 'done_at', 'done_by', 'note', 'task_id', 'created_by'];
 
     protected $casts = [
-        'starts_at' => 'datetime',
+        'date' => 'date',
         'done_at' => 'datetime',
         'done' => 'boolean',
-        'reminders' => 'array',
     ];
 
-    public function members(): BelongsToMany
+    public function user(): BelongsTo
     {
-        return $this->belongsToMany(User::class, 'coverage_user');
+        return $this->belongsTo(User::class);
+    }
+
+    public function slot(): BelongsTo
+    {
+        return $this->belongsTo(ProgramSlot::class, 'slot_id');
+    }
+
+    public function task(): BelongsTo
+    {
+        return $this->belongsTo(Task::class);
     }
 
     public function creator(): BelongsTo

@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Coverage;
+use App\Models\ProgramSlot;
+use App\Models\Task;
 use App\Models\User;
 use App\Services\Leaders;
 use App\Services\RolePermissions;
@@ -13,22 +15,23 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 
 /**
- * «تقويم التغطيات»: the coverages of the days asked (the page shows a month's week, as «الشبكة البرامجية»), each
- * with its poster, its activity's name and time, who covers it, its reminders (minutes before) and its evaluation.
- * Permission «coverages»: view (the calendar), add, edit, delete, evaluate («تمّت التغطية» and the note).
- * Its members are reminded on their phones (AlertRules::coverages, from /coverages/mine).
+ * «تقويم التغطيات», as «الشبكة البرامجية»: the members down the side, the program's time slots across; a tap on a cell
+ * adds a coverage there (its member and time are the cell's: only its poster and its name are written). Each coverage
+ * is an appointment's task of its member on the home page — its name only, external, alerted two hours before (the
+ * phone is told then, as every appointment). Permission «coverages»: view, add, edit, delete, evaluate («تمّت التغطية»
+ * and the note, each on its own).
  */
 class CoverageController extends Controller
 {
-    /** The coverages from one day to another (at most two months), and the members to choose from */
+    /** The days asked (a month's week, at most two months): the slots, the members, the coverages */
     public function index(Request $request)
     {
         RolePermissions::require($request->user(), [['coverages', 'view']]);
         $asked = $request->validate(['from' => 'required|date_format:Y-m-d', 'to' => 'required|date_format:Y-m-d|after_or_equal:from']);
         $from = Carbon::parse($asked['from'])->startOfDay();
-        $to = Carbon::parse($asked['to'])->endOfDay();
+        $to = Carbon::parse($asked['to'])->startOfDay();
         if ($from->diffInDays($to) > 62) {
-            $to = $from->copy()->addDays(62)->endOfDay();
+            $to = $from->copy()->addDays(62);
         }
         $me = $request->user();
 
@@ -36,61 +39,49 @@ class CoverageController extends Controller
             'from' => $from->toDateString(),
             'to' => $to->toDateString(),
             'today' => TaskSchedule::localNow()->toDateString(),
-            'now' => TaskSchedule::localNow()->format('Y-m-d H:i'),
+            'slots' => $this->slots()->map(fn (ProgramSlot $s) => ['id' => $s->id, 'label' => $s->label, 'start_time' => $s->start_time, 'end_time' => $s->end_time])->values(),
             'members' => User::where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
                 ->whereNotIn('id', Leaders::hiddenFor($me))
-                ->orderBy('first_name')->orderBy('last_name')
-                ->get(['id', 'first_name', 'last_name', 'photo'])
-                ->map(fn (User $u) => ['id' => $u->id, 'name' => $u->name, 'photo' => $u->photo]),
-            'data' => Coverage::with(['members:id,first_name,last_name,photo', 'doneBy:id,first_name,last_name', 'creator:id,first_name,last_name'])
-                ->whereBetween('starts_at', [$from, $to])
-                ->orderBy('starts_at')->orderBy('id')
+                ->orderBy('id')
+                ->get(['id', 'first_name', 'last_name', 'position', 'photo'])
+                ->map(fn (User $u) => ['id' => $u->id, 'name' => $u->name, 'position' => $u->position, 'photo' => $u->photo]),
+            'data' => Coverage::with(['slot', 'doneBy:id,first_name,last_name', 'task:id,status'])
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()])
+                ->orderBy('date')->orderBy('id')
                 ->get()->map(fn (Coverage $c) => $this->present($c)),
         ]);
     }
 
-    /** Mine still to come (the next week): their reminders, on the phone and in the app */
-    public function mine(Request $request)
-    {
-        $now = TaskSchedule::localNow();
-        $list = Coverage::with(['members:id,first_name,last_name,photo'])
-            ->whereHas('members', fn ($q) => $q->whereKey($request->user()->id))
-            ->whereBetween('starts_at', [$now->copy()->subHour(), $now->copy()->addDays(8)])
-            ->orderBy('starts_at')->get();
-
-        return response()->json(['data' => $list->map(fn (Coverage $c) => $this->present($c))]);
-    }
-
+    /** A new one in a cell: its day, member and slot (the cell's), its name, and its poster if any */
     public function store(Request $request)
     {
         RolePermissions::require($request->user(), [['coverages', 'add']]);
         $data = $this->validated($request);
         $coverage = Coverage::create([
             'title' => $data['title'],
-            'starts_at' => "{$data['date']} {$data['time']}:00",
-            'reminders' => $this->reminders($request->has('reminders') ? ($data['reminders'] ?? []) : null),
+            'date' => $data['date'],
+            'user_id' => $data['user_id'],
+            'slot_id' => $data['slot_id'],
             'created_by' => $request->user()->id,
         ]);
-        $coverage->members()->sync($this->memberIds($data));
         if ($request->hasFile('poster')) {
             $coverage->update(['poster_path' => $this->keep($request->file('poster'), $coverage)]);
         }
+        $this->syncTask($coverage);
 
-        return response()->json(['data' => $this->present($coverage->fresh())], 201);
+        return response()->json(['data' => $this->present($coverage->fresh(['slot', 'task']))], 201);
     }
 
-    /** Its fields as sent; its poster: a new one replaces it, «remove_poster» takes it away, nothing keeps it */
+    /**
+     * Its name and poster (a new one replaces it, «remove_poster» takes it away, nothing keeps it); moved to another
+     * cell (dragged): its day, member, slot. Its task follows.
+     */
     public function update(Request $request)
     {
         RolePermissions::require($request->user(), [['coverages', 'edit']]);
         $coverage = Coverage::findOrFail((int) $request->input('id'));
-        $data = $this->validated($request);
-        $coverage->update([
-            'title' => $data['title'],
-            'starts_at' => "{$data['date']} {$data['time']}:00",
-            'reminders' => $this->reminders($request->has('reminders') ? ($data['reminders'] ?? []) : null),
-        ]);
-        $coverage->members()->sync($this->memberIds($data));
+        $data = $this->validated($request, $coverage);
+        $coverage->update(array_intersect_key($data, array_flip(['title', 'date', 'user_id', 'slot_id'])));
         if ($request->hasFile('poster')) {
             $this->drop($coverage->poster_path);
             $coverage->update(['poster_path' => $this->keep($request->file('poster'), $coverage)]);
@@ -98,14 +89,20 @@ class CoverageController extends Controller
             $this->drop($coverage->poster_path);
             $coverage->update(['poster_path' => null]);
         }
+        $this->syncTask($coverage->fresh());
 
-        return response()->json(['data' => $this->present($coverage->fresh())]);
+        return response()->json(['data' => $this->present($coverage->fresh(['slot', 'task']))]);
     }
 
+    /** Gone, with its task (unless already finished) and its poster */
     public function destroy(Request $request)
     {
         RolePermissions::require($request->user(), [['coverages', 'delete']]);
         $coverage = Coverage::findOrFail((int) $request->input('id'));
+        $task = $coverage->task;
+        if ($task && $task->isOpen()) {
+            $task->forceDelete();
+        }
         $this->drop($coverage->poster_path);
         $coverage->delete();
 
@@ -123,8 +120,7 @@ class CoverageController extends Controller
         ], ['note.max' => 'الملاحظة طويلة جداً']);
         $coverage = Coverage::findOrFail((int) $data['id']);
         if (array_key_exists('done', $data)) {
-            $done = (bool) $data['done'];
-            $coverage->fill($done
+            $coverage->fill((bool) $data['done']
                 ? ['done' => true, 'done_at' => TaskSchedule::localNow(), 'done_by' => $request->user()->id]
                 : ['done' => false, 'done_at' => null, 'done_by' => null]);
         }
@@ -134,47 +130,81 @@ class CoverageController extends Controller
         }
         $coverage->save();
 
-        return response()->json(['data' => $this->present($coverage->fresh())]);
+        return response()->json(['data' => $this->present($coverage->fresh(['slot', 'task']))]);
     }
 
-    private function validated(Request $request): array
+    /** A new one: everything; an edit: only what is sent (a move sends its cell, the form its name) */
+    private function validated(Request $request, ?Coverage $editing = null): array
     {
+        $need = $editing ? 'sometimes|required' : 'required';
+        $slotIds = $this->slots()->pluck('id')->all();
+
         return $request->validate([
-            'title' => 'required|string|max:200',
-            'date' => 'required|date_format:Y-m-d',
-            'time' => 'required|date_format:H:i',
-            'member_ids' => 'required|array|min:1',
-            'member_ids.*' => 'integer|exists:users,id',
-            'reminders' => 'nullable|array|max:6',
-            'reminders.*' => 'integer|min:1|max:43200',
+            'title' => "{$need}|string|max:200",
+            'date' => "{$need}|date_format:Y-m-d",
+            'user_id' => "{$need}|integer|exists:users,id",
+            'slot_id' => "{$need}|integer|in:" . implode(',', $slotIds ?: [0]),
             'poster' => 'nullable|file|mimes:jpg,jpeg,png,webp,gif|max:10240',
         ], [
             'title.required' => 'اكتب اسم النشاط',
-            'date.required' => 'اختر يوم التغطية',
-            'time.required' => 'اختر ساعة النشاط',
-            'time.date_format' => 'اختر ساعة النشاط',
-            'member_ids.required' => 'اختر المكلّف بالتغطية',
-            'member_ids.min' => 'اختر المكلّف بالتغطية',
+            'slot_id.in' => 'الفترة غير موجودة',
+            'user_id.exists' => 'العضو غير موجود',
             'poster.mimes' => 'صورة الإعلان: JPG أو PNG أو WEBP',
             'poster.max' => 'صورة الإعلان كبيرة جداً (10 ميغا على الأكثر)',
         ]);
     }
 
-    /** Each once, the earliest first; not sent at all: the default ones (a day and an hour before); sent empty: none */
-    private function reminders(?array $minutes): array
+    /** The program's usual time slots (not a template's) */
+    private function slots()
     {
-        if ($minutes === null) {
-            return Coverage::DEFAULT_REMINDERS;
-        }
-        $list = array_values(array_unique(array_map('intval', $minutes)));
-        rsort($list);
-
-        return $list;
+        return ProgramSlot::ofGroup(null);
     }
 
-    private function memberIds(array $data): array
+    /** Its start (its slot's) and end on its day */
+    private function times(Coverage $c): array
     {
-        return array_values(array_unique(array_map('intval', $data['member_ids'])));
+        $d = $c->date->toDateString();
+        $slot = $c->slot ?? $this->slots()->first();
+
+        return [Carbon::parse("{$d} " . ($slot?->start_time ?? '00:00')), Carbon::parse("{$d} " . ($slot?->end_time ?? '23:59'))];
+    }
+
+    /**
+     * Its member's appointment: its name only, external, alerted two hours before, due at its slot's end. Made, or
+     * kept in step while unfinished (a finished one stays as it was).
+     */
+    private function syncTask(Coverage $c): void
+    {
+        $c->loadMissing('slot');
+        [$start, $end] = $this->times($c);
+        $fields = [
+            'title' => $c->title,
+            'assignee_id' => $c->user_id,
+            'nature' => 'external',
+            'event_label' => $start->format('Y/m/d') . ' · ' . $start->format('H:i') . '–' . $end->format('H:i'),
+            'alert_at' => $start->copy()->subMinutes(Coverage::ALERT_BEFORE)->format('Y-m-d H:i:s'),
+            'due_at' => $end->format('Y-m-d H:i:s'),
+        ];
+        $task = $c->task_id ? Task::find($c->task_id) : null;
+        if ($task) {
+            if ($task->isOpen()) {
+                // Its time or member changed: told again when its new alert comes
+                $moved = $task->alert_at?->format('Y-m-d H:i:s') !== $fields['alert_at'] || (int) $task->assignee_id !== (int) $c->user_id;
+                $task->update($fields + ($moved ? ['pushed_at' => null] : []));
+                $task->members()->sync([$c->user_id]);
+            }
+
+            return;
+        }
+        $task = Task::create($fields + [
+            'kind' => 'scheduled',
+            'created_by' => $c->created_by,
+            // A one-time appointment («موعد») on the home page
+            'source_ref' => 'single:coverage:' . $c->id,
+            'status' => 'new',
+        ]);
+        $task->members()->sync([$c->user_id]);
+        $c->update(['task_id' => $task->id]);
     }
 
     /** The poster kept in public/uploads/coverages: its link */
@@ -205,20 +235,23 @@ class CoverageController extends Controller
 
     private function present(Coverage $c): array
     {
+        [$start, $end] = $this->times($c);
+
         return [
             'id' => $c->id,
             'title' => $c->title,
-            'date' => $c->starts_at->toDateString(),
-            'time' => $c->starts_at->format('H:i'),
-            'starts_at' => $c->starts_at->format('Y-m-d H:i'),
+            'date' => $c->date->toDateString(),
+            'user_id' => $c->user_id,
+            'slot_id' => $c->slot_id,
+            'from' => $start->format('H:i'),
+            'to' => $end->format('H:i'),
             'poster' => $c->poster_path,
-            'reminders' => $c->reminders ?? Coverage::DEFAULT_REMINDERS,
-            'members' => $c->members->map(fn (User $u) => ['id' => $u->id, 'name' => $u->name, 'photo' => $u->photo])->values(),
             'done' => (bool) $c->done,
             'done_at' => $c->done_at?->format('Y-m-d H:i'),
             'done_by' => $c->doneBy?->name,
             'note' => $c->note,
-            'created_by' => $c->creator?->name,
+            'task_id' => $c->task_id,
+            'task_status' => $c->task?->status,
         ];
     }
 }
