@@ -83,6 +83,18 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/coverages/delete', [App\Http\Controllers\Api\CoverageController::class, 'destroy']);
     Route::post('/coverages/evaluate', [App\Http\Controllers\Api\CoverageController::class, 'evaluate']);
 
+    // «العتاد» and «عمليات العتاد» (OEO's)
+    Route::get('/equipments', [App\Http\Controllers\Api\EquipmentController::class, 'index']);
+    Route::post('/equipments/create', [App\Http\Controllers\Api\EquipmentController::class, 'store']);
+    Route::post('/equipments/update', [App\Http\Controllers\Api\EquipmentController::class, 'update']);
+    Route::post('/equipments/delete', [App\Http\Controllers\Api\EquipmentController::class, 'destroy']);
+    Route::get('/equipment-operations', [App\Http\Controllers\Api\EquipmentOperationController::class, 'index']);
+    Route::post('/equipment-operations/create', [App\Http\Controllers\Api\EquipmentOperationController::class, 'store']);
+    Route::post('/equipment-operations/update', [App\Http\Controllers\Api\EquipmentOperationController::class, 'update']);
+    Route::post('/equipment-operations/delete', [App\Http\Controllers\Api\EquipmentOperationController::class, 'destroy']);
+    Route::post('/equipment-operations/return', [App\Http\Controllers\Api\EquipmentOperationController::class, 'returnEquipment']);
+    Route::post('/equipment-operations/undo-return', [App\Http\Controllers\Api\EquipmentOperationController::class, 'undoReturnEquipment']);
+
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);
 
