@@ -644,6 +644,8 @@ class TaskController extends Controller
             'event_label' => $t->event_label,
             // Where it comes from: an event (match, training, travel, meeting), periodic, or given directly
             'source' => $this->sourceOf($t),
+            // A coverage's appointment («تقويم التغطيات»): its alerts say «تغطية»
+            'coverage' => str_starts_with((string) $t->source_ref, 'single:coverage:'),
             'template_id' => $t->template_id,
             // The event it was created for, to open it: a match / training session / meeting / trip, or the member (a birthday)
             'event' => $this->eventOf($t->source_ref),
