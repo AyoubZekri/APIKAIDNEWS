@@ -18,8 +18,8 @@ use Illuminate\Support\Carbon;
  * «تقويم التغطيات», as «الشبكة البرامجية»: the members down the side, the program's time slots across; a tap on a cell
  * adds a coverage there (its member and time are the cell's: only its poster and its name are written). Each coverage
  * is an appointment's task of its member on the home page — its name only, external, alerted two hours before (the
- * phone is told then, as every appointment). Permission «coverages»: view, add, edit, delete, evaluate («تمّت التغطية»
- * and the note, each on its own).
+ * phone is told then, as every appointment). Permission «coverages»: view, add, edit, delete, evaluate (its state —
+ * «تمّت» or «أُلغيت», its task following — and the note, each on its own).
  */
 class CoverageController extends Controller
 {
@@ -109,20 +109,22 @@ class CoverageController extends Controller
         return response()->json(['ok' => true]);
     }
 
-    /** Its evaluation, each part on its own: «done» (covered or not) and / or «note» */
+    /** Its evaluation, each part on its own: «status» (done, cancelled, or none again) and / or «note» */
     public function evaluate(Request $request)
     {
         RolePermissions::require($request->user(), [['coverages', 'evaluate']]);
         $data = $request->validate([
             'id' => 'required|integer',
-            'done' => 'sometimes|boolean',
+            'status' => 'sometimes|nullable|in:' . implode(',', Coverage::STATES),
             'note' => 'sometimes|nullable|string|max:2000',
         ], ['note.max' => 'الملاحظة طويلة جداً']);
         $coverage = Coverage::findOrFail((int) $data['id']);
-        if (array_key_exists('done', $data)) {
-            $coverage->fill((bool) $data['done']
-                ? ['done' => true, 'done_at' => TaskSchedule::localNow(), 'done_by' => $request->user()->id]
-                : ['done' => false, 'done_at' => null, 'done_by' => null]);
+        if (array_key_exists('status', $data)) {
+            $status = $data['status'] ?: null;
+            $coverage->fill($status
+                ? ['status' => $status, 'done_at' => TaskSchedule::localNow(), 'done_by' => $request->user()->id]
+                : ['status' => null, 'done_at' => null, 'done_by' => null]);
+            $this->taskStatus($coverage, $status);
         }
         if (array_key_exists('note', $data)) {
             $note = trim((string) $data['note']);
@@ -144,13 +146,14 @@ class CoverageController extends Controller
             'date' => "{$need}|date_format:Y-m-d",
             'user_id' => "{$need}|integer|exists:users,id",
             'slot_id' => "{$need}|integer|in:" . implode(',', $slotIds ?: [0]),
-            'poster' => 'nullable|file|mimes:jpg,jpeg,png,webp,gif|max:10240',
+            // A picture or a file (its announcement)
+            'poster' => 'nullable|file|mimes:jpg,jpeg,png,webp,gif,pdf,doc,docx,xls,xlsx,ppt,pptx,txt|max:20480',
         ], [
             'title.required' => 'اكتب اسم النشاط',
             'slot_id.in' => 'الفترة غير موجودة',
             'user_id.exists' => 'العضو غير موجود',
-            'poster.mimes' => 'صورة الإعلان: JPG أو PNG أو WEBP',
-            'poster.max' => 'صورة الإعلان كبيرة جداً (10 ميغا على الأكثر)',
+            'poster.mimes' => 'الملف: صورة أو PDF أو Word أو Excel أو PowerPoint',
+            'poster.max' => 'الملف كبير جداً (20 ميغا على الأكثر)',
         ]);
     }
 
@@ -207,6 +210,18 @@ class CoverageController extends Controller
         $c->update(['task_id' => $task->id]);
     }
 
+    /** Its state given to its task: done, cancelled, or open again («new») */
+    private function taskStatus(Coverage $c, ?string $status): void
+    {
+        $task = $c->task_id ? Task::find($c->task_id) : null;
+        if (!$task) {
+            return;
+        }
+        $task->update($status === 'done'
+            ? ['status' => 'done', 'done_at' => TaskSchedule::localNow()]
+            : ['status' => $status ?? 'new', 'done_at' => null]);
+    }
+
     /** The poster kept in public/uploads/coverages: its link */
     private function keep(UploadedFile $file, Coverage $coverage): string
     {
@@ -246,9 +261,9 @@ class CoverageController extends Controller
             'from' => $start->format('H:i'),
             'to' => $end->format('H:i'),
             'poster' => $c->poster_path,
-            'done' => (bool) $c->done,
-            'done_at' => $c->done_at?->format('Y-m-d H:i'),
-            'done_by' => $c->doneBy?->name,
+            'status' => $c->status,
+            'status_at' => $c->done_at?->format('Y-m-d H:i'),
+            'status_by' => $c->doneBy?->name,
             'note' => $c->note,
             'task_id' => $c->task_id,
             'task_status' => $c->task?->status,

@@ -206,6 +206,11 @@ class TaskSchedule
             ->get()
             ->each(function (Task $task) {
                 $task->update(['pushed_at' => now()]);
+                // A coverage's appointment: «اقترب موعد تغطية» and its name
+                if (str_starts_with((string) $task->source_ref, 'single:coverage:')) {
+                    Push::send($task->memberIds(), 'اقترب موعد تغطية ' . $task->title, (string) $task->event_label, ['task_id' => $task->id]);
+                    return;
+                }
                 Push::send($task->memberIds(), 'موعد', $task->title . ($task->event_label ? ' · ' . $task->event_label : ''), ['task_id' => $task->id]);
             });
     }

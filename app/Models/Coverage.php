@@ -14,12 +14,14 @@ class Coverage extends Model
     /** Its task's alert: two hours before it starts */
     public const ALERT_BEFORE = 120;
 
-    protected $fillable = ['title', 'date', 'user_id', 'slot_id', 'poster_path', 'done', 'done_at', 'done_by', 'note', 'task_id', 'created_by'];
+    /** Its state: none (to come), done («تمّت») or cancelled («أُلغيت»); done_at / done_by: when and who set it */
+    public const STATES = ['done', 'cancelled'];
+
+    protected $fillable = ['title', 'date', 'user_id', 'slot_id', 'poster_path', 'status', 'done_at', 'done_by', 'note', 'task_id', 'created_by'];
 
     protected $casts = [
         'date' => 'date',
         'done_at' => 'datetime',
-        'done' => 'boolean',
     ];
 
     public function user(): BelongsTo
