@@ -51,16 +51,36 @@ class TransportCoffeeController extends Controller
     public function store(Request $request)
     {
         RolePermissions::require($request->user(), [['transportCoffee', 'add']]);
-        $data = $this->validated($request);
-        $op = DB::transaction(fn () => $this->apply(new TransportCoffeeOp(), $data, $request->user()->id));
+        // Coffee: several kinds at once (items), one operation each
+        $many = $request->input('kind') === TransportCoffeeOp::COFFEE && $request->has('items');
+        $data = $this->validated($request, $many);
+        $by = $request->user()->id;
+        if (! $many) {
+            $op = DB::transaction(fn () => $this->apply(new TransportCoffeeOp(), $data, $by));
 
-        return response()->json(['message' => 'تم التسجيل', 'data' => $op->load(['member:id,first_name,last_name,photo,position', 'fund:id,name'])], 201);
+            return response()->json(['message' => 'تم التسجيل', 'data' => $op->load(['member:id,first_name,last_name,photo,position', 'fund:id,name'])], 201);
+        }
+
+        $items = $request->validate([
+            'items' => 'required|array|min:1|max:50',
+            'items.*.coffee_type_id' => 'required|distinct|exists:coffee_types,id',
+            'items.*.quantity' => 'nullable|integer|min:1|max:1000',
+            'items.*.paid' => 'nullable|numeric|min:0',
+        ], ['items.*.coffee_type_id.required' => 'اختر نوع القهوة'])['items'];
+        $ops = DB::transaction(fn () => collect($items)->map(fn ($item) => $this->apply(new TransportCoffeeOp(), [
+            'coffee_type_id' => $item['coffee_type_id'],
+            'quantity' => $item['quantity'] ?? 1,
+            'paid' => $item['paid'] ?? null,
+        ] + $data, $by))->all());
+
+        return response()->json(['message' => 'تم التسجيل', 'data' => $ops], 201);
     }
 
     /** Changes an operation: what it did (the expense, the money in or out of the fund) is undone, then done again */
     public function update(Request $request)
     {
-        RolePermissions::require($request->user(), [['transportCoffee', 'edit']]);
+        // Who adds also edits and marks paid (a role saved before «تعديل» existed has only «إضافة»)
+        RolePermissions::require($request->user(), [['transportCoffee', 'edit'], ['transportCoffee', 'add']]);
         $request->validate(['id' => 'required|exists:transport_coffee_ops,id']);
         $data = $this->validated($request);
         $op = TransportCoffeeOp::findOrFail($request->id);
@@ -94,8 +114,18 @@ class TransportCoffeeController extends Controller
         return response()->json(['message' => 'تم الحذف']);
     }
 
-    private function validated(Request $request): array
+    private function validated(Request $request, bool $many = false): array
     {
+        if ($many) {
+            // The kinds, how many and what was paid come in items
+            return $request->validate([
+                'kind' => 'required|in:coffee',
+                'member_id' => 'required|exists:users,id',
+                'fund_id' => 'nullable|exists:funds,id',
+                'op_date' => 'nullable|date',
+            ], self::MESSAGES);
+        }
+
         return $request->validate([
             'kind' => 'required|in:transport,coffee',
             'member_id' => 'required|exists:users,id',
@@ -149,7 +179,8 @@ class TransportCoffeeController extends Controller
     /** «دفع»: the operations chosen, not paid yet, paid in full now (their money moves then) */
     public function pay(Request $request)
     {
-        RolePermissions::require($request->user(), [['transportCoffee', 'edit']]);
+        // Who adds also edits and marks paid (a role saved before «تعديل» existed has only «إضافة»)
+        RolePermissions::require($request->user(), [['transportCoffee', 'edit'], ['transportCoffee', 'add']]);
         $request->validate(['ids' => 'required|array|min:1', 'ids.*' => 'integer|exists:transport_coffee_ops,id']);
         $by = $request->user()->id;
 
