@@ -12,7 +12,7 @@ class FundController extends Controller
 {
     public function index(Request $request)
     {
-        RolePermissions::require($request->user(), [['payments', 'view'], ['funds', 'view'], ['debts', 'view'], ['reports', 'view']]);
+        RolePermissions::require($request->user(), [['dashboard', 'view'], ['payments', 'view'], ['funds', 'view'], ['debts', 'view'], ['reports', 'view']]);
 
         $funds = Fund::all();
         

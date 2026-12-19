@@ -17,7 +17,7 @@ class PaymentController extends Controller
 {
     public function index(Request $request)
     {
-        RolePermissions::require($request->user(), [['payments', 'view'], ['funds', 'view'], ['debts', 'view'], ['reports', 'view']]);
+        RolePermissions::require($request->user(), [['dashboard', 'view'], ['payments', 'view'], ['funds', 'view'], ['debts', 'view'], ['reports', 'view']]);
 
         // A purchase on credit is an expense of what has been paid on it (its paid_amount); not paid yet, it is not one.
         // The payments page lists the purchases on credit from CreditPurchaseController.
@@ -540,7 +540,7 @@ class PaymentController extends Controller
     public function members(Request $request)
     {
         $me = $request->user();
-        RolePermissions::require($me, [['payments', 'view'], ['funds', 'view'], ['debts', 'view'], ['reports', 'view']]);
+        RolePermissions::require($me, [['dashboard', 'view'], ['payments', 'view'], ['funds', 'view'], ['debts', 'view'], ['reports', 'view']]);
 
         return response()->json(
             \App\Models\User::whereNotIn('id', \App\Services\Leaders::hiddenFor($me))

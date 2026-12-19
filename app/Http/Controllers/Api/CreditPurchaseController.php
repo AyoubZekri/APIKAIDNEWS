@@ -34,7 +34,7 @@ class CreditPurchaseController extends Controller
 
     public function index(Request $request)
     {
-        RolePermissions::require($request->user(), [['payments', 'view'], ['funds', 'view'], ['debts', 'view'], ['reports', 'view']]);
+        RolePermissions::require($request->user(), [['dashboard', 'view'], ['payments', 'view'], ['funds', 'view'], ['debts', 'view'], ['reports', 'view']]);
 
         $credits = PaymentExpense::where('is_credit', true)
             ->with(['creditPayments.fund:id,name'])

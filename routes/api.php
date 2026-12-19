@@ -125,6 +125,14 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/debts/repay', [\App\Http\Controllers\Api\DebtController::class, 'repay']);
     Route::post('/debts/repayments/delete', [\App\Http\Controllers\Api\DebtController::class, 'destroyRepayment']);
 
+    // «النقل والقهوة»: a member's transport paid or coffee sold, and the kinds of coffee
+    Route::get('/transport-coffee', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'index']);
+    Route::post('/transport-coffee/create', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'store']);
+    Route::post('/transport-coffee/delete', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'destroy']);
+    Route::post('/coffee-types/create', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'storeType']);
+    Route::post('/coffee-types/update', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'updateType']);
+    Route::post('/coffee-types/delete', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'destroyType']);
+
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);
 
