@@ -13,6 +13,7 @@ use App\Services\Leaders;
 use App\Services\RolePermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -51,29 +52,10 @@ class TransportCoffeeController extends Controller
     public function store(Request $request)
     {
         RolePermissions::require($request->user(), [['transportCoffee', 'add']]);
-        // Coffee: several kinds at once (items), one operation each
-        $many = $request->input('kind') === TransportCoffeeOp::COFFEE && $request->has('items');
-        $data = $this->validated($request, $many);
-        $by = $request->user()->id;
-        if (! $many) {
-            $op = DB::transaction(fn () => $this->apply(new TransportCoffeeOp(), $data, $by));
+        $data = $this->validated($request);
+        $op = DB::transaction(fn () => $this->apply(new TransportCoffeeOp(), $data, $request->user()->id));
 
-            return response()->json(['message' => 'تم التسجيل', 'data' => $op->load(['member:id,first_name,last_name,photo,position', 'fund:id,name'])], 201);
-        }
-
-        $items = $request->validate([
-            'items' => 'required|array|min:1|max:50',
-            'items.*.coffee_type_id' => 'required|distinct|exists:coffee_types,id',
-            'items.*.quantity' => 'nullable|integer|min:1|max:1000',
-            'items.*.paid' => 'nullable|numeric|min:0',
-        ], ['items.*.coffee_type_id.required' => 'اختر نوع القهوة'])['items'];
-        $ops = DB::transaction(fn () => collect($items)->map(fn ($item) => $this->apply(new TransportCoffeeOp(), [
-            'coffee_type_id' => $item['coffee_type_id'],
-            'quantity' => $item['quantity'] ?? 1,
-            'paid' => $item['paid'] ?? null,
-        ] + $data, $by))->all());
-
-        return response()->json(['message' => 'تم التسجيل', 'data' => $ops], 201);
+        return response()->json(['message' => 'تم التسجيل', 'data' => $op->load(['member:id,first_name,last_name,photo,position', 'fund:id,name'])], 201);
     }
 
     /** Changes an operation: what it did (the expense, the money in or out of the fund) is undone, then done again */
@@ -114,24 +96,18 @@ class TransportCoffeeController extends Controller
         return response()->json(['message' => 'تم الحذف']);
     }
 
-    private function validated(Request $request, bool $many = false): array
+    private function validated(Request $request): array
     {
-        if ($many) {
-            // The kinds, how many and what was paid come in items
-            return $request->validate([
-                'kind' => 'required|in:coffee',
-                'member_id' => 'required|exists:users,id',
-                'fund_id' => 'nullable|exists:funds,id',
-                'op_date' => 'nullable|date',
-            ], self::MESSAGES);
-        }
-
         return $request->validate([
             'kind' => 'required|in:transport,coffee',
             'member_id' => 'required|exists:users,id',
             'amount' => 'required_if:kind,transport|nullable|numeric|min:0.01',
-            'coffee_type_id' => 'required_if:kind,coffee|nullable|exists:coffee_types,id',
+            // Coffee: its kinds (items), or one kind (coffee_type_id, quantity)
+            'coffee_type_id' => ['nullable', Rule::requiredIf(fn () => $request->input('kind') === TransportCoffeeOp::COFFEE && ! $request->filled('items')), 'exists:coffee_types,id'],
             'quantity' => 'nullable|integer|min:1|max:1000',
+            'items' => 'nullable|array|min:1|max:50',
+            'items.*.coffee_type_id' => 'required|distinct|exists:coffee_types,id',
+            'items.*.quantity' => 'nullable|integer|min:1|max:1000',
             'paid' => 'nullable|numeric|min:0',
             'fund_id' => 'nullable|exists:funds,id',
             'op_date' => 'nullable|date',
@@ -151,12 +127,24 @@ class TransportCoffeeController extends Controller
 
         if ($data['kind'] === TransportCoffeeOp::TRANSPORT) {
             $amount = round((float) $data['amount'], 2);
-            $fields = ['coffee_type_id' => null, 'coffee_name' => null, 'unit_price' => null, 'quantity' => null];
+            $fields = ['coffee_type_id' => null, 'coffee_name' => null, 'unit_price' => null, 'quantity' => null, 'items' => null];
         } else {
-            $type = CoffeeType::findOrFail($data['coffee_type_id']);
-            $qty = (int) ($data['quantity'] ?? 1);
-            $amount = round($type->price * $qty, 2);
-            $fields = ['coffee_type_id' => $type->id, 'coffee_name' => $type->name, 'unit_price' => $type->price, 'quantity' => $qty];
+            // One row for all the kinds: each with its name, price and how many
+            $wanted = $data['items'] ?? [['coffee_type_id' => $data['coffee_type_id'], 'quantity' => $data['quantity'] ?? 1]];
+            $items = collect($wanted)->map(function ($w) {
+                $type = CoffeeType::findOrFail($w['coffee_type_id']);
+
+                return ['coffee_type_id' => $type->id, 'name' => $type->name, 'unit_price' => (float) $type->price, 'quantity' => (int) ($w['quantity'] ?? 1)];
+            })->values()->all();
+            $amount = round(collect($items)->sum(fn ($i) => $i['unit_price'] * $i['quantity']), 2);
+            $one = count($items) === 1 ? $items[0] : null;
+            $fields = [
+                'coffee_type_id' => $one['coffee_type_id'] ?? null,
+                'coffee_name' => $one['name'] ?? collect($items)->map(fn ($i) => $i['quantity'] > 1 ? "{$i['name']} × {$i['quantity']}" : $i['name'])->implode('، '),
+                'unit_price' => $one['unit_price'] ?? null,
+                'quantity' => collect($items)->sum('quantity'),
+                'items' => $items,
+            ];
         }
         $paid = array_key_exists('paid', $data) && $data['paid'] !== null ? round((float) $data['paid'], 2) : $amount;
         if ($paid > $amount) {
@@ -225,7 +213,7 @@ class TransportCoffeeController extends Controller
             $tx = $op->fund_id ? $this->move($op->fund_id, -$paid, 'سحب', 'دفع/مصروف (مصاريف التنقل) - ' . $who, $day, $by) : null;
             $tx?->update(['payment_expenses_id' => $payment->id]);
         } elseif ($op->kind === TransportCoffeeOp::COFFEE && $paid > 0 && $op->fund_id) {
-            $label = $op->quantity > 1 ? "{$op->coffee_name} × {$op->quantity}" : $op->coffee_name;
+            $label = count($op->items ?? []) > 1 || $op->quantity <= 1 ? $op->coffee_name : "{$op->coffee_name} × {$op->quantity}";
             $tx = $this->move($op->fund_id, $paid, 'إيداع', "بيع قهوة ({$label}) - {$who}", $day, $by);
         }
         $op->payment_expense_id = $payment?->id;
