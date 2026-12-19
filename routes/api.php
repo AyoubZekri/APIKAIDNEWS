@@ -134,6 +134,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/coffee-types/create', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'storeType']);
     Route::post('/coffee-types/update', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'updateType']);
     Route::post('/coffee-types/delete', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'destroyType']);
+    // «الشكاوي والآراء والاقتراحات»: everyone writes and sees their own; view = all, reply = state and answer, delete
+    Route::get('/feedback', [\App\Http\Controllers\Api\FeedbackController::class, 'index']);
+    Route::post('/feedback/create', [\App\Http\Controllers\Api\FeedbackController::class, 'store']);
+    Route::post('/feedback/update', [\App\Http\Controllers\Api\FeedbackController::class, 'update']);
+    Route::post('/feedback/delete', [\App\Http\Controllers\Api\FeedbackController::class, 'destroy']);
+    Route::post('/feedback/reply', [\App\Http\Controllers\Api\FeedbackController::class, 'reply']);
 
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);
