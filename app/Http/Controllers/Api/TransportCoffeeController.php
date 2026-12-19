@@ -39,7 +39,9 @@ class TransportCoffeeController extends Controller
 
         return response()->json([
             'data' => TransportCoffeeOp::with(['member:id,first_name,last_name,photo,position', 'fund:id,name'])
-                ->orderByDesc('op_date')->orderByDesc('id')->limit(500)->get(),
+                ->orderByDesc('op_date')->orderByDesc('id')->limit(500)->get()
+                // Until when each may still be edited or deleted (ms; null: always, a leader)
+                ->each(fn (TransportCoffeeOp $o) => $o->setAttribute('editable_until', Leaders::editableUntil($me, $o->created_at))),
             'types' => CoffeeType::orderBy('name')->get(),
             'members' => User::where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
                 ->whereNotIn('id', Leaders::hiddenFor($me))
@@ -66,6 +68,8 @@ class TransportCoffeeController extends Controller
         $request->validate(['id' => 'required|exists:transport_coffee_ops,id']);
         $data = $this->validated($request);
         $op = TransportCoffeeOp::findOrFail($request->id);
+        // Anyone but a leader: only in the ten minutes after it was added
+        Leaders::guardEdit($request->user(), $op->created_at);
         $op = DB::transaction(function () use ($op, $data, $request) {
             $this->undo($op);
 
@@ -86,8 +90,10 @@ class TransportCoffeeController extends Controller
         ]);
         $ids = $request->filled('ids') ? $request->ids : [$request->id];
 
-        DB::transaction(function () use ($ids) {
-            foreach (TransportCoffeeOp::whereIn('id', $ids)->get() as $op) {
+        $ops = TransportCoffeeOp::whereIn('id', $ids)->get();
+        $ops->each(fn (TransportCoffeeOp $op) => Leaders::guardEdit($request->user(), $op->created_at));
+        DB::transaction(function () use ($ops) {
+            foreach ($ops as $op) {
                 $this->undo($op);
                 $op->delete();
             }
