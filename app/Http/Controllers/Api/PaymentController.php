@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Leaders;
 use App\Services\RolePermissions;
 use App\Models\PaymentExpense;
 use Illuminate\Http\Request;
@@ -47,6 +48,8 @@ class PaymentController extends Controller
                 'creditTotal' => $payment->is_credit ? (float) $payment->amount : null,
                 'creditor' => $payment->creditor,
                 'isTransferable' => (bool) $payment->is_transferable,
+                // Until when it may still be edited or deleted (ms; null: always, a leader)
+                'editable_until' => Leaders::editableUntil(request()->user(), $payment->created_at),
                 // other conditionals can be stored in notes or other fields if there is no dedicated column
             ];
         });
@@ -157,6 +160,8 @@ class PaymentController extends Controller
         }
 
         $payment = PaymentExpense::find($request->id);
+        // Anyone but a leader: only in the ten minutes after it was added
+        Leaders::guardEdit($request->user(), $payment->created_at);
         $old_amount = (float) $payment->amount;
         $old_fund_id = ($payment->transaction_type === '������ ���������') ? null : $payment->fund_id;
         $old_isDeposit = ($payment->amount_Nature === 'إرجاع سلفة');
@@ -335,6 +340,7 @@ class PaymentController extends Controller
             return response()->json(['error' => $validator->errors()], 400);
         }
 
+        Leaders::guardEdit($request->user(), PaymentExpense::find($request->id)?->created_at);
         PaymentExpense::destroy($request->id);
         return response()->json(['success' => true]);
     }

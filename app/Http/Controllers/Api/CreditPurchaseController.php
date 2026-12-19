@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Leaders;
 use App\Services\RolePermissions;
 use App\Models\CreditPayment;
 use App\Models\Fund;
@@ -68,6 +69,8 @@ class CreditPurchaseController extends Controller
         RolePermissions::require($request->user(), [['payments', 'edit']]);
 
         $credit = $this->find($request);
+        // Anyone but a leader: only in the ten minutes after it was added
+        Leaders::guardEdit($request->user(), $credit->created_at);
         $data = $this->validated($request);
         $paid = $credit->creditPaid();
         if ($data['amount'] + 0.005 < $paid) {
@@ -84,6 +87,7 @@ class CreditPurchaseController extends Controller
         RolePermissions::require($request->user(), [['payments', 'delete']]);
 
         $credit = $this->find($request);
+        Leaders::guardEdit($request->user(), $credit->created_at);
         DB::transaction(function () use ($credit) {
             $credit->creditPayments->each(fn (CreditPayment $p) => $this->cancel($p));
             FundTransaction::where('payment_expenses_id', $credit->id)->update(['payment_expenses_id' => null]);
@@ -243,6 +247,8 @@ class CreditPurchaseController extends Controller
             'kind' => 'purchase',
             'creditor' => $p->creditor ?: '—',
             'creditor_phone' => $p->creditor_phone,
+            // Until when it may still be edited or deleted (ms; null: always, a leader)
+            'editable_until' => Leaders::editableUntil(request()->user(), $p->created_at),
             'title' => $p->Occasion_Reason_numper,
             'amount' => (float) $p->amount,
             'paid_amount' => $paid,

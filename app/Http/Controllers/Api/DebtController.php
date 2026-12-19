@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Leaders;
 use App\Services\RolePermissions;
 use App\Models\Debt;
 use App\Models\DebtRepayment;
@@ -79,6 +80,8 @@ class DebtController extends Controller
 
         $request->validate(['id' => 'required|exists:debts,id']);
         $debt = Debt::findOrFail($request->input('id'));
+        // Anyone but a leader: only in the ten minutes after it was added
+        Leaders::guardEdit($request->user(), $debt->created_at);
         $data = $this->validated($request, $debt);
 
         $debt->syncPaid();
@@ -125,6 +128,7 @@ class DebtController extends Controller
 
         $request->validate(['id' => 'required|exists:debts,id']);
         $debt = Debt::findOrFail($request->input('id'));
+        Leaders::guardEdit($request->user(), $debt->created_at);
 
         DB::transaction(function () use ($debt) {
             // The repayments' rows go with the debt; their expenses and fund withdrawals stay
@@ -339,6 +343,8 @@ class DebtController extends Controller
             'kind' => $d->kind,
             'creditor' => $d->creditor,
             'creditor_phone' => $d->creditor_phone,
+            // Until when it may still be edited or deleted (ms; null: always, a leader)
+            'editable_until' => Leaders::editableUntil(request()->user(), $d->created_at),
             'title' => $d->title,
             'amount' => (float) $d->amount,
             'paid_amount' => $repaid,
