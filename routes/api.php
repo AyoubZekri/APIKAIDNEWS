@@ -95,6 +95,36 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/equipment-operations/return', [App\Http\Controllers\Api\EquipmentOperationController::class, 'returnEquipment']);
     Route::post('/equipment-operations/undo-return', [App\Http\Controllers\Api\EquipmentOperationController::class, 'undoReturnEquipment']);
 
+    // «المالية» (OEO's): payments and expenses, purchases on credit, funds and their movements, debts
+    Route::get('/finance/members', [\App\Http\Controllers\Api\PaymentController::class, 'members']);
+    Route::get('/funds', [\App\Http\Controllers\Api\FundController::class, 'index']);
+    Route::post('/funds/create', [\App\Http\Controllers\Api\FundController::class, 'store']);
+    Route::post('/funds/update', [\App\Http\Controllers\Api\FundController::class, 'update']);
+    Route::post('/funds/delete', [\App\Http\Controllers\Api\FundController::class, 'destroy']);
+    Route::get('/transactions', [\App\Http\Controllers\Api\FundTransactionController::class, 'index']);
+    Route::post('/transactions/create', [\App\Http\Controllers\Api\FundTransactionController::class, 'store']);
+    Route::post('/transactions/delete', [\App\Http\Controllers\Api\FundTransactionController::class, 'destroy']);
+    Route::get('/payments', [\App\Http\Controllers\Api\PaymentController::class, 'index']);
+    Route::post('/payments/create', [\App\Http\Controllers\Api\PaymentController::class, 'store']);
+    Route::post('/payments/update', [\App\Http\Controllers\Api\PaymentController::class, 'update']);
+    Route::post('/payments/delete', [\App\Http\Controllers\Api\PaymentController::class, 'destroy']);
+    Route::post('/payments/return', [\App\Http\Controllers\Api\PaymentController::class, 'returnPayment']);
+    Route::post('/payments/transferable', [\App\Http\Controllers\Api\PaymentController::class, 'setTransferable']);
+    Route::post('/payments/transfer', [\App\Http\Controllers\Api\PaymentController::class, 'transfer']);
+    Route::post('/payments/transfer-all', [\App\Http\Controllers\Api\PaymentController::class, 'transferAll']);
+    Route::get('/payments/credit', [\App\Http\Controllers\Api\CreditPurchaseController::class, 'index']);
+    Route::post('/payments/credit/create', [\App\Http\Controllers\Api\CreditPurchaseController::class, 'store']);
+    Route::post('/payments/credit/update', [\App\Http\Controllers\Api\CreditPurchaseController::class, 'update']);
+    Route::post('/payments/credit/delete', [\App\Http\Controllers\Api\CreditPurchaseController::class, 'destroy']);
+    Route::post('/payments/credit/pay', [\App\Http\Controllers\Api\CreditPurchaseController::class, 'pay']);
+    Route::post('/payments/credit/payments/delete', [\App\Http\Controllers\Api\CreditPurchaseController::class, 'destroyPayment']);
+    Route::get('/debts', [\App\Http\Controllers\Api\DebtController::class, 'index']);
+    Route::post('/debts/create', [\App\Http\Controllers\Api\DebtController::class, 'store']);
+    Route::post('/debts/update', [\App\Http\Controllers\Api\DebtController::class, 'update']);
+    Route::post('/debts/delete', [\App\Http\Controllers\Api\DebtController::class, 'destroy']);
+    Route::post('/debts/repay', [\App\Http\Controllers\Api\DebtController::class, 'repay']);
+    Route::post('/debts/repayments/delete', [\App\Http\Controllers\Api\DebtController::class, 'destroyRepayment']);
+
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);
 
