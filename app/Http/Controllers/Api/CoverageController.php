@@ -85,6 +85,8 @@ class CoverageController extends Controller
     {
         RolePermissions::require($request->user(), [['coverages', 'edit']]);
         $coverage = Coverage::findOrFail((int) $request->input('id'));
+        // Anyone but a leader: only in the ten minutes after it was added
+        Leaders::guardEdit($request->user(), $coverage->created_at);
         $data = $this->validated($request, $coverage);
         $coverage->update(array_intersect_key($data, array_flip(['title', 'date', 'user_id', 'slot_id'])));
         if ($request->hasFile('poster')) {
@@ -104,6 +106,7 @@ class CoverageController extends Controller
     {
         RolePermissions::require($request->user(), [['coverages', 'delete']]);
         $coverage = Coverage::findOrFail((int) $request->input('id'));
+        Leaders::guardEdit($request->user(), $coverage->created_at);
         $task = $coverage->task;
         if ($task && $task->isOpen()) {
             $task->forceDelete();
@@ -274,6 +277,8 @@ class CoverageController extends Controller
             'note' => $c->note,
             'task_id' => $c->task_id,
             'task_status' => $c->task?->status,
+            // Until when it may still be edited or deleted (ms; null: always, a leader)
+            'editable_until' => Leaders::editableUntil(request()->user(), $c->created_at),
         ];
     }
 }
