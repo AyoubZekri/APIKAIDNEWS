@@ -13,6 +13,7 @@ use App\Services\Leaders;
 use App\Services\RolePermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 /**
  * «النقل والقهوة», one screen: a member's transport paid (an expense «تنقل» in the payments, out of the fund) or coffee
@@ -50,88 +51,170 @@ class TransportCoffeeController extends Controller
     public function store(Request $request)
     {
         RolePermissions::require($request->user(), [['transportCoffee', 'add']]);
-        $data = $request->validate([
+        $data = $this->validated($request);
+        $op = DB::transaction(fn () => $this->apply(new TransportCoffeeOp(), $data, $request->user()->id));
+
+        return response()->json(['message' => 'تم التسجيل', 'data' => $op->load(['member:id,first_name,last_name,photo,position', 'fund:id,name'])], 201);
+    }
+
+    /** Changes an operation: what it did (the expense, the money in or out of the fund) is undone, then done again */
+    public function update(Request $request)
+    {
+        RolePermissions::require($request->user(), [['transportCoffee', 'edit']]);
+        $request->validate(['id' => 'required|exists:transport_coffee_ops,id']);
+        $data = $this->validated($request);
+        $op = TransportCoffeeOp::findOrFail($request->id);
+        $op = DB::transaction(function () use ($op, $data, $request) {
+            $this->undo($op);
+
+            return $this->apply($op, $data, $request->user()->id);
+        });
+
+        return response()->json(['message' => 'تم التعديل', 'data' => $op->load(['member:id,first_name,last_name,photo,position', 'fund:id,name'])]);
+    }
+
+    /** Undoes one operation (id) or several (ids): their expense / their money in the fund go too */
+    public function destroy(Request $request)
+    {
+        RolePermissions::require($request->user(), [['transportCoffee', 'delete']]);
+        $request->validate([
+            'id' => 'required_without:ids|exists:transport_coffee_ops,id',
+            'ids' => 'required_without:id|array|min:1',
+            'ids.*' => 'integer|exists:transport_coffee_ops,id',
+        ]);
+        $ids = $request->filled('ids') ? $request->ids : [$request->id];
+
+        DB::transaction(function () use ($ids) {
+            foreach (TransportCoffeeOp::whereIn('id', $ids)->get() as $op) {
+                $this->undo($op);
+                $op->delete();
+            }
+        });
+
+        return response()->json(['message' => 'تم الحذف']);
+    }
+
+    private function validated(Request $request): array
+    {
+        return $request->validate([
             'kind' => 'required|in:transport,coffee',
             'member_id' => 'required|exists:users,id',
             'amount' => 'required_if:kind,transport|nullable|numeric|min:0.01',
             'coffee_type_id' => 'required_if:kind,coffee|nullable|exists:coffee_types,id',
             'quantity' => 'nullable|integer|min:1|max:1000',
+            'paid' => 'nullable|numeric|min:0',
             'fund_id' => 'nullable|exists:funds,id',
             'op_date' => 'nullable|date',
-        ], self::MESSAGES + ['amount.required_if' => 'أدخل السعر', 'coffee_type_id.required_if' => 'اختر نوع القهوة']);
+        ], self::MESSAGES + ['amount.required_if' => 'أدخل السعر', 'coffee_type_id.required_if' => 'اختر نوع القهوة', 'paid.min' => 'المبلغ المدفوع غير صحيح']);
+    }
 
+    /**
+     * Records the operation: transport is a payment «مصاريف التنقل» to the member out of the fund, coffee is its kind's
+     * price × how many into the fund. Only what was paid moves; the rest is owed (coffee: a debt on the member).
+     */
+    private function apply(TransportCoffeeOp $op, array $data, $by): TransportCoffeeOp
+    {
         $member = User::find($data['member_id']);
         $who = trim($member->first_name . ' ' . $member->last_name);
-        $day = $data['op_date'] ?? now()->toDateString();
+        $day = $data['op_date'] ?? ($op->op_date?->toDateString() ?? now()->toDateString());
         $fundId = $data['fund_id'] ?? null;
 
-        $op = DB::transaction(function () use ($data, $request, $who, $day, $fundId) {
-            if ($data['kind'] === TransportCoffeeOp::TRANSPORT) {
-                $amount = round((float) $data['amount'], 2);
-                // A payment «مصاريف التنقل» to the member, as on «المصاريف والمدفوعات»
-                $payment = PaymentExpense::create([
-                    'transaction_type' => 'دفع',
-                    'individuals_id' => $data['member_id'],
-                    'amount' => $amount,
-                    'payment_method' => 'نقدا',
-                    'Payments_data' => $day,
-                    'amount_Nature' => 'مصاريف التنقل',
-                    'Occasion_Reason_numper' => 'مصاريف النقل',
-                    'fund_id' => $fundId,
-                    'Number_of_months' => 1,
-                ]);
-                $tx = $fundId ? $this->move($fundId, -$amount, 'سحب', 'دفع/مصروف (مصاريف التنقل) - ' . $who, $day, $request->user()->id) : null;
-                if ($tx) {
-                    $tx->update(['payment_expenses_id' => $payment->id]);
-                }
-
-                return TransportCoffeeOp::create([
-                    'kind' => TransportCoffeeOp::TRANSPORT, 'member_id' => $data['member_id'], 'amount' => $amount,
-                    'fund_id' => $fundId, 'payment_expense_id' => $payment->id, 'fund_transaction_id' => $tx?->id,
-                    'op_date' => $day, 'created_by' => $request->user()->id,
-                ]);
-            }
-
-            // Coffee sold: its kind's price × how many, into the fund
+        if ($data['kind'] === TransportCoffeeOp::TRANSPORT) {
+            $amount = round((float) $data['amount'], 2);
+            $fields = ['coffee_type_id' => null, 'coffee_name' => null, 'unit_price' => null, 'quantity' => null];
+        } else {
             $type = CoffeeType::findOrFail($data['coffee_type_id']);
             $qty = (int) ($data['quantity'] ?? 1);
             $amount = round($type->price * $qty, 2);
-            $label = $qty > 1 ? "{$type->name} × {$qty}" : $type->name;
-            $tx = $fundId ? $this->move($fundId, $amount, 'إيداع', "بيع قهوة ({$label}) - {$who}", $day, $request->user()->id) : null;
+            $fields = ['coffee_type_id' => $type->id, 'coffee_name' => $type->name, 'unit_price' => $type->price, 'quantity' => $qty];
+        }
+        $paid = array_key_exists('paid', $data) && $data['paid'] !== null ? round((float) $data['paid'], 2) : $amount;
+        if ($paid > $amount) {
+            throw ValidationException::withMessages(['paid' => 'المبلغ المدفوع أكبر من المبلغ']);
+        }
 
-            return TransportCoffeeOp::create([
-                'kind' => TransportCoffeeOp::COFFEE, 'member_id' => $data['member_id'], 'amount' => $amount,
-                'coffee_type_id' => $type->id, 'coffee_name' => $type->name, 'unit_price' => $type->price, 'quantity' => $qty,
-                'fund_id' => $fundId, 'fund_transaction_id' => $tx?->id, 'op_date' => $day, 'created_by' => $request->user()->id,
-            ]);
-        });
+        $op->fill($fields + [
+            'kind' => $data['kind'], 'member_id' => $data['member_id'], 'amount' => $amount, 'paid' => $paid,
+            'fund_id' => $fundId, 'op_date' => $day,
+        ]);
+        if (! $op->exists) {
+            $op->created_by = $by;
+        }
+        $this->recordMoney($op, $who, $by);
+        $op->save();
 
-        return response()->json(['message' => 'تم التسجيل', 'data' => $op->load(['member:id,first_name,last_name,photo,position', 'fund:id,name'])], 201);
+        return $op;
     }
 
-    /** Undoes an operation: its expense / its money in the fund go too */
-    public function destroy(Request $request)
+    /** «دفع»: the operations chosen, not paid yet, paid in full now (their money moves then) */
+    public function pay(Request $request)
     {
-        RolePermissions::require($request->user(), [['transportCoffee', 'delete']]);
-        $request->validate(['id' => 'required|exists:transport_coffee_ops,id']);
-        $op = TransportCoffeeOp::findOrFail($request->id);
+        RolePermissions::require($request->user(), [['transportCoffee', 'edit']]);
+        $request->validate(['ids' => 'required|array|min:1', 'ids.*' => 'integer|exists:transport_coffee_ops,id']);
+        $by = $request->user()->id;
 
-        DB::transaction(function () use ($op) {
-            if ($op->fund_transaction_id && ($tx = FundTransaction::find($op->fund_transaction_id))) {
-                $fund = Fund::lockForUpdate()->find($tx->fund_id);
-                if ($fund) {
-                    $fund->current_balance += $tx->type === 'إيداع' ? -$tx->amount : $tx->amount;
-                    $fund->save();
+        DB::transaction(function () use ($request, $by) {
+            foreach (TransportCoffeeOp::with('member')->whereIn('id', $request->ids)->get() as $op) {
+                if ((float) $op->paid >= (float) $op->amount) {
+                    continue;
                 }
-                $tx->delete();
+                $this->undo($op);
+                $op->paid = $op->amount;
+                $this->recordMoney($op, trim(($op->member->first_name ?? '') . ' ' . ($op->member->last_name ?? '')), $by);
+                $op->save();
             }
-            if ($op->payment_expense_id) {
-                PaymentExpense::where('id', $op->payment_expense_id)->delete();
-            }
-            $op->delete();
         });
 
-        return response()->json(['message' => 'تم الحذف']);
+        return response()->json(['message' => 'تم الدفع']);
+    }
+
+    /**
+     * What was paid moves: transport is a payment «مصاريف التنقل» to the member out of the fund, coffee comes into the
+     * fund. Nothing moves while it is not paid.
+     */
+    private function recordMoney(TransportCoffeeOp $op, string $who, $by): void
+    {
+        $paid = (float) $op->paid;
+        $day = $op->op_date instanceof \DateTimeInterface ? $op->op_date->format('Y-m-d') : (string) $op->op_date;
+        $payment = null;
+        $tx = null;
+        if ($op->kind === TransportCoffeeOp::TRANSPORT && $paid > 0) {
+            // A payment «مصاريف التنقل» to the member, as on «المصاريف والمدفوعات»
+            $payment = PaymentExpense::create([
+                'transaction_type' => 'دفع',
+                'individuals_id' => $op->member_id,
+                'amount' => $paid,
+                'payment_method' => 'نقدا',
+                'Payments_data' => $day,
+                'amount_Nature' => 'مصاريف التنقل',
+                'Occasion_Reason_numper' => 'مصاريف النقل',
+                'fund_id' => $op->fund_id,
+                'Number_of_months' => 1,
+            ]);
+            $tx = $op->fund_id ? $this->move($op->fund_id, -$paid, 'سحب', 'دفع/مصروف (مصاريف التنقل) - ' . $who, $day, $by) : null;
+            $tx?->update(['payment_expenses_id' => $payment->id]);
+        } elseif ($op->kind === TransportCoffeeOp::COFFEE && $paid > 0 && $op->fund_id) {
+            $label = $op->quantity > 1 ? "{$op->coffee_name} × {$op->quantity}" : $op->coffee_name;
+            $tx = $this->move($op->fund_id, $paid, 'إيداع', "بيع قهوة ({$label}) - {$who}", $day, $by);
+        }
+        $op->payment_expense_id = $payment?->id;
+        $op->fund_transaction_id = $tx?->id;
+    }
+
+    /** What an operation did is undone: its money back in / out of the fund, its expense gone */
+    private function undo(TransportCoffeeOp $op): void
+    {
+        if ($op->fund_transaction_id && ($tx = FundTransaction::find($op->fund_transaction_id))) {
+            $fund = Fund::lockForUpdate()->find($tx->fund_id);
+            if ($fund) {
+                $fund->current_balance += $tx->type === 'إيداع' ? -$tx->amount : $tx->amount;
+                $fund->save();
+            }
+            $tx->delete();
+        }
+        if ($op->payment_expense_id) {
+            PaymentExpense::where('id', $op->payment_expense_id)->delete();
+        }
     }
 
     public function storeType(Request $request)
@@ -156,12 +239,16 @@ class TransportCoffeeController extends Controller
         return response()->json(['data' => $type]);
     }
 
-    /** A kind gone: the coffee already sold keeps its name and price */
+    /** One kind (id) or several (ids) gone: the coffee already sold keeps its name and price */
     public function destroyType(Request $request)
     {
         RolePermissions::require($request->user(), [['transportCoffee', 'manageTypes']]);
-        $request->validate(['id' => 'required|exists:coffee_types,id']);
-        CoffeeType::where('id', $request->id)->delete();
+        $request->validate([
+            'id' => 'required_without:ids|exists:coffee_types,id',
+            'ids' => 'required_without:id|array|min:1',
+            'ids.*' => 'integer|exists:coffee_types,id',
+        ]);
+        CoffeeType::whereIn('id', $request->filled('ids') ? $request->ids : [$request->id])->delete();
 
         return response()->json(['message' => 'تم الحذف']);
     }

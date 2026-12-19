@@ -128,6 +128,8 @@ Route::middleware('auth:sanctum')->group(function () {
     // «النقل والقهوة»: a member's transport paid or coffee sold, and the kinds of coffee
     Route::get('/transport-coffee', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'index']);
     Route::post('/transport-coffee/create', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'store']);
+    Route::post('/transport-coffee/update', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'update']);
+    Route::post('/transport-coffee/pay', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'pay']);
     Route::post('/transport-coffee/delete', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'destroy']);
     Route::post('/coffee-types/create', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'storeType']);
     Route::post('/coffee-types/update', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'updateType']);

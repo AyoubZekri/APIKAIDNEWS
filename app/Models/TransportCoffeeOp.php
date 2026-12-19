@@ -11,12 +11,13 @@ class TransportCoffeeOp extends Model
     public const COFFEE = 'coffee';
 
     protected $fillable = [
-        'kind', 'member_id', 'amount', 'coffee_type_id', 'coffee_name', 'unit_price', 'quantity', 'fund_id',
+        'kind', 'member_id', 'amount', 'paid', 'coffee_type_id', 'coffee_name', 'unit_price', 'quantity', 'fund_id',
         'payment_expense_id', 'fund_transaction_id', 'op_date', 'created_by',
     ];
 
     protected $casts = [
         'amount' => 'float',
+        'paid' => 'float',
         'unit_price' => 'float',
         'quantity' => 'integer',
         'op_date' => 'date:Y-m-d',
