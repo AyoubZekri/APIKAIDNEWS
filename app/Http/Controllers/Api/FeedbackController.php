@@ -25,7 +25,8 @@ class FeedbackController extends Controller
     public function index(Request $request)
     {
         $me = $request->user();
-        $all = RolePermissions::can($me, 'feedback', 'view');
+        // All of them: with «view», or with «reply» (who answers sees what comes to them)
+        $all = RolePermissions::canAny($me, [['feedback', 'view'], ['feedback', 'reply']]);
 
         return response()->json([
             'data' => Feedback::with(['user:id,first_name,last_name,photo', 'replier:id,first_name,last_name'])
