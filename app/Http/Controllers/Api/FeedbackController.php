@@ -20,8 +20,6 @@ class FeedbackController extends Controller
 {
     private const KIND_LABEL = ['complaint' => 'شكوى', 'opinion' => 'رأي', 'suggestion' => 'اقتراح'];
 
-    private const STATUS_LABEL = ['new' => 'جديدة', 'in_progress' => 'قيد المعالجة', 'done' => 'تمت المعالجة', 'rejected' => 'مرفوضة'];
-
     public function index(Request $request)
     {
         $me = $request->user();
@@ -56,9 +54,9 @@ class FeedbackController extends Controller
     {
         $me = $request->user();
         $feedback = Feedback::findOrFail((int) $request->input('id'));
+        // Only its writer, in the ten minutes after it was added
         abort_unless((int) $feedback->user_id === (int) $me->id, 403, 'لا يمكنك تعديلها');
         Leaders::guardEdit($me, $feedback->created_at);
-        abort_if($feedback->status !== 'new', 422, 'تمت معالجتها، لا يمكن تعديلها');
         $data = $this->validated($request);
         $feedback->update($data);
         if ($request->hasFile('attachment')) {
@@ -72,7 +70,7 @@ class FeedbackController extends Controller
         return response()->json(['data' => $this->present($feedback->fresh(['user', 'replier']), $me)]);
     }
 
-    /** One (id) or several (ids): with «delete», or one's own in the ten minutes after */
+    /** Several (ids): one's own, or anyone's with «delete», in the ten minutes after they were added (a leader: always) */
     public function destroy(Request $request)
     {
         $me = $request->user();
@@ -80,10 +78,8 @@ class FeedbackController extends Controller
         $list = Feedback::whereIn('id', $request->ids)->get();
         $canDelete = RolePermissions::can($me, 'feedback', 'delete');
         foreach ($list as $f) {
-            if (! $canDelete) {
-                abort_unless((int) $f->user_id === (int) $me->id, 403, 'لا يمكنك حذفها');
-                Leaders::guardEdit($me, $f->created_at);
-            }
+            abort_unless($canDelete || (int) $f->user_id === (int) $me->id, 403, 'لا يمكنك حذفها');
+            Leaders::guardEdit($me, $f->created_at);
         }
         $list->each(function (Feedback $f) {
             $this->drop($f->attachment);
@@ -93,26 +89,25 @@ class FeedbackController extends Controller
         return response()->json(['message' => 'تم الحذف']);
     }
 
-    /** «reply»: the state of one or several, and the answer (one); the writers are told */
+    /** «reply»: the answer to one (its state follows: answered, or new again once the answer is cleared); its writer is told */
     public function reply(Request $request)
     {
         $me = $request->user();
         RolePermissions::require($me, [['feedback', 'reply']]);
         $data = $request->validate([
-            'ids' => 'required|array|min:1',
-            'ids.*' => 'integer|exists:feedbacks,id',
-            'status' => ['required', Rule::in(Feedback::STATUSES)],
+            'id' => 'required|integer|exists:feedbacks,id',
             'reply' => 'nullable|string|max:5000',
-        ], ['status.required' => 'اختر الحالة']);
-
-        foreach (Feedback::whereIn('id', $data['ids'])->get() as $f) {
-            $changes = ['status' => $data['status']];
-            if ($request->has('reply')) {
-                $text = trim((string) $data['reply']);
-                $changes += ['reply' => $text ?: null, 'replied_by' => $text ? $me->id : null, 'replied_at' => $text ? now() : null];
-            }
-            $f->update($changes);
-            Push::send($f->user_id, self::KIND_LABEL[$f->kind] . ': ' . self::STATUS_LABEL[$f->status], $f->reply ?: $f->body, [], $me->id);
+        ]);
+        $f = Feedback::findOrFail($data['id']);
+        $text = trim((string) ($data['reply'] ?? ''));
+        $f->update([
+            'reply' => $text ?: null,
+            'replied_by' => $text ? $me->id : null,
+            'replied_at' => $text ? now() : null,
+            'status' => $text ? 'done' : 'new',
+        ]);
+        if ($text) {
+            Push::send($f->user_id, 'رد على ' . self::KIND_LABEL[$f->kind], $text, [], $me->id);
         }
 
         return response()->json(['message' => 'تم الحفظ']);
@@ -159,7 +154,8 @@ class FeedbackController extends Controller
             'replied_at' => $f->replied_at?->format('Y-m-d H:i'),
             'created_at' => $f->created_at?->format('Y-m-d H:i'),
             // Its writer: until when it may still be edited or deleted (ms); null: always (a leader)
-            'editable_until' => $mine ? Leaders::editableUntil($me, $f->created_at) : 0,
+            // Until when it may still be edited or deleted (ms; null: always, a leader)
+            'editable_until' => Leaders::editableUntil($me, $f->created_at),
         ];
     }
 
