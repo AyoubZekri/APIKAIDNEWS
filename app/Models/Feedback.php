@@ -12,9 +12,9 @@ class Feedback extends Model
 
     protected $table = 'feedbacks';
 
-    protected $fillable = ['kind', 'title', 'body', 'user_id', 'anonymous', 'attachment', 'status', 'reply', 'replied_by', 'replied_at'];
+    protected $fillable = ['kind', 'body', 'user_id', 'attachment', 'status', 'reply', 'replied_by', 'replied_at'];
 
-    protected $casts = ['anonymous' => 'boolean', 'replied_at' => 'datetime'];
+    protected $casts = ['replied_at' => 'datetime'];
 
     public function user()
     {

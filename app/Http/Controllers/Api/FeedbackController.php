@@ -13,7 +13,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\Rule;
 
 /**
- * «الشكاوي والآراء والاقتراحات»: every member writes one (anonymous if wanted: no one else ever sees who) and sees
+ * «الشكاوي والآراء والاقتراحات»: every member writes one (always under their name) and sees
  * their own; with «view» all of them; «reply» changes the state and answers (the writer is told); «delete».
  */
 class FeedbackController extends Controller
@@ -44,9 +44,8 @@ class FeedbackController extends Controller
             $feedback->update(['attachment' => $this->keep($request->file('attachment'), $feedback)]);
         }
 
-        // Who answers them is told (the writer's name only when not anonymous)
-        $who = $feedback->anonymous ? 'عضو' : $me->name;
-        Push::send($this->answerers(), self::KIND_LABEL[$feedback->kind] . ' جديدة', "{$who}: {$feedback->title}", [], $me->id);
+        // Who answers them is told
+        Push::send($this->answerers(), self::KIND_LABEL[$feedback->kind] . ' جديدة', "{$me->name}: {$feedback->body}", [], $me->id);
 
         return response()->json(['data' => $this->present($feedback->fresh(['user', 'replier']), $me)], 201);
     }
@@ -112,7 +111,7 @@ class FeedbackController extends Controller
                 $changes += ['reply' => $text ?: null, 'replied_by' => $text ? $me->id : null, 'replied_at' => $text ? now() : null];
             }
             $f->update($changes);
-            Push::send($f->user_id, self::KIND_LABEL[$f->kind] . ': ' . self::STATUS_LABEL[$f->status], $f->reply ?: $f->title, [], $me->id);
+            Push::send($f->user_id, self::KIND_LABEL[$f->kind] . ': ' . self::STATUS_LABEL[$f->status], $f->reply ?: $f->body, [], $me->id);
         }
 
         return response()->json(['message' => 'تم الحفظ']);
@@ -122,18 +121,14 @@ class FeedbackController extends Controller
     {
         $data = $request->validate([
             'kind' => ['required', Rule::in(Feedback::KINDS)],
-            'title' => 'required|string|max:200',
             'body' => 'required|string|max:5000',
-            'anonymous' => 'nullable|boolean',
             'attachment' => 'nullable|file|mimes:jpeg,png,jpg,webp,pdf|max:5120',
         ], [
             'kind.required' => 'اختر النوع',
-            'title.required' => 'أدخل العنوان',
             'body.required' => 'أدخل النص',
             'attachment.max' => 'الملف أكبر من 5 ميغا',
             'attachment.mimes' => 'صورة أو PDF فقط',
         ]);
-        $data['anonymous'] = $request->boolean('anonymous');
         unset($data['attachment']);
 
         return $data;
@@ -149,17 +144,13 @@ class FeedbackController extends Controller
     private function present(Feedback $f, User $me): array
     {
         $mine = (int) $f->user_id === (int) $me->id;
-        // Anonymous: no one but its writer knows who wrote it
-        $shown = ! $f->anonymous || $mine;
 
         return [
             'id' => $f->id,
             'kind' => $f->kind,
-            'title' => $f->title,
             'body' => $f->body,
-            'anonymous' => $f->anonymous,
             'mine' => $mine,
-            'author' => $shown && $f->user ? ['id' => $f->user->id, 'name' => $f->user->name, 'photo' => $f->user->photo] : null,
+            'author' => $f->user ? ['id' => $f->user->id, 'name' => $f->user->name, 'photo' => $f->user->photo] : null,
             'attachment' => $f->attachment,
             'status' => $f->status,
             'reply' => $f->reply,
