@@ -27,6 +27,9 @@ class Task extends Model
     /** The appointments done once, on a date of their own: a programme, and a one-time appointment */
     public const DATED = ['once', 'single'];
 
+    /** A voice appointment («موعد»): its deadline is its time, reminded (push and alert) 24 hours and one hour before */
+    public const VOICE_APPOINTMENT = 'voice:appointment';
+
     protected $fillable = [
         'title', 'details', 'audio_path', 'kind', 'nature', 'is_private', 'assignee_id', 'created_by',
         'is_template', 'schedule', 'event_type', 'repeat', 'repeat_day', 'once_at', 'alert_offset', 'due_offset', 'last_run_on',

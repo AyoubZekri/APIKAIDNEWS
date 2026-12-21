@@ -136,7 +136,8 @@ class TaskController extends Controller
             return response()->json(['data' => $this->presentTemplate($task->fresh(['assignee', 'creator', 'members'])->loadCount(['children as tasks_count']))], 201);
         }
 
-        $task = Task::create([
+        // A voice appointment: its time, its reminder (first, over the plain deadline)
+        $task = Task::create($this->appointmentFields($request, $data['kind']) + [
             'title' => $data['title'], 'details' => $data['details'] ?? null, 'kind' => $data['kind'], 'nature' => $data['nature'],
             'assignee_id' => $members[0], 'created_by' => $request->user()->id,
             'due_at' => $data['due_at'] ?? null, 'status' => 'new', 'is_private' => $request->boolean('is_private'),
@@ -203,6 +204,12 @@ class TaskController extends Controller
         if ($request->has('is_private')) {
             $fields['is_private'] = $request->boolean('is_private');
         }
+        // A voice appointment: its time moved → reminded again from its next reminder; emptied → a plain voice note
+        if ($task->kind === 'voice' && $request->has('appointment_at')) {
+            $fields += $request->filled('appointment_at')
+                ? $this->appointmentFields($request, 'voice', $task->source_ref === Task::VOICE_APPOINTMENT ? $task->due_at?->format('Y-m-d H:i') : null)
+                : ['source_ref' => null, 'event_label' => null, 'alert_at' => null, 'due_at' => null];
+        }
         $task->update($fields);
         $added = $task->setMembers($members);
         $this->saveAudio($request, $task);
@@ -219,7 +226,8 @@ class TaskController extends Controller
     /** A task given to a member (or to another one): told on the phone, by its kind */
     private function pushGiven(Task $task, Request $request, ?array $to = null): void
     {
-        $title = ['urgent' => 'مهمة عاجلة', 'voice' => 'تنبيه صوتي', 'scheduled' => 'موعد'][$task->kind] ?? 'مهمة جديدة';
+        $title = $task->source_ref === Task::VOICE_APPOINTMENT ? 'موعد جديد'
+            : (['urgent' => 'مهمة عاجلة', 'voice' => 'تنبيه صوتي', 'scheduled' => 'موعد'][$task->kind] ?? 'مهمة جديدة');
         Push::send($to ?? $task->memberIds(), $title, $task->title, ['task_id' => $task->id], $request->user()->id);
     }
 
@@ -535,6 +543,35 @@ class TaskController extends Controller
         return response()->json(['version' => ChatVersion::current($id)]);
     }
 
+    /**
+     * A voice appointment («موعد»): its date and time (appointment_at, to come) as its deadline, its next reminder
+     * (24 hours before, else one hour before) as its alert. Edited at the same time ($was): its alert stays.
+     * None asked (or not a voice note): nothing.
+     */
+    private function appointmentFields(Request $request, string $kind, ?string $was = null): array
+    {
+        if ($kind !== 'voice' || !$request->filled('appointment_at')) {
+            return [];
+        }
+        $at = Carbon::parse($request->validate(
+            ['appointment_at' => 'date'],
+            ['appointment_at.date' => 'حدد تاريخ الموعد ووقته'],
+        )['appointment_at']);
+        if ($was === $at->format('Y-m-d H:i')) {
+            return [];
+        }
+        $now = TaskSchedule::localNow();
+        abort_if($at->lte($now), response()->json(['message' => 'موعد فات وقته', 'errors' => ['appointment_at' => ['موعد فات وقته']]], 422));
+
+        return [
+            'source_ref' => Task::VOICE_APPOINTMENT,
+            'due_at' => $at->format('Y-m-d H:i:s'),
+            'event_label' => $at->format('Y/m/d · H:i'),
+            'alert_at' => \App\Models\Coverage::nextReminder($at, $now)->format('Y-m-d H:i:s'),
+            'pushed_at' => null,
+        ];
+    }
+
     /** $scheduled: an appointment's fields; $noDeadline: a task with no deadline of its own (an appointment's, urgent, voice) */
     private function validated(Request $request, bool $scheduled, bool $noDeadline = false): array
     {
@@ -649,7 +686,9 @@ class TaskController extends Controller
             // «مهمة خاصة»: its members, who gave it and the leaders only
             'is_private' => (bool) $t->is_private,
             // A voice reminder: its author's, for them alone
-            'is_reminder' => $t->kind === 'voice' && (bool) $t->is_private && $t->memberIds() === [(int) $t->created_by],
+            'is_reminder' => $t->kind === 'voice' && $t->source_ref !== Task::VOICE_APPOINTMENT && (bool) $t->is_private && $t->memberIds() === [(int) $t->created_by],
+            // A voice appointment («موعد»): its date and time (its deadline), reminded 24 hours and one hour before
+            'appointment' => $t->source_ref === Task::VOICE_APPOINTMENT,
             'status' => $t->status,
             // Not a status anyone picks: the deadline passed and it is not finished
             'overdue' => $t->isOpen() && $t->due_at !== null && $t->due_at->lt($now),
