@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\AbsenceRequest;
 use App\Models\User;
+use App\Services\Leaders;
 use App\Services\Push;
 use App\Services\RolePermissions;
 use Illuminate\Http\Request;
@@ -13,7 +14,8 @@ use Illuminate\Validation\Rule;
 
 /**
  * «الغيابات»: every member asks for their own (its reason, a day or several, a proof now or later) and sees theirs;
- * with «approve» all of them, accepted or refused (the member is told); «delete» anyone's.
+ * with «approve» all of them, accepted or refused (the member is told); «delete» anyone's. With «add» an absence is
+ * recorded for members who did not ask (unjustified, each told); a proof makes it justified once accepted.
  */
 class AbsenceController extends Controller
 {
@@ -21,12 +23,19 @@ class AbsenceController extends Controller
     {
         $me = $request->user();
         $all = RolePermissions::can($me, 'absences', 'approve');
+        $records = RolePermissions::can($me, 'absences', 'add');
 
         return response()->json([
-            'data' => AbsenceRequest::with(['user:id,first_name,last_name,photo,position', 'decider:id,first_name,last_name'])
-                ->when(! $all, fn ($q) => $q->where('user_id', $me->id))
+            'data' => AbsenceRequest::with(['user:id,first_name,last_name,photo,position', 'decider:id,first_name,last_name', 'recorder:id,first_name,last_name'])
+                // One's own; with «add» also the ones one recorded
+                ->when(! $all, fn ($q) => $q->where(fn ($w) => $w->where('user_id', $me->id)->when($records, fn ($o) => $o->orWhere('recorded_by', $me->id))))
                 ->latest()->latest('id')->limit(1000)->get()
                 ->map(fn (AbsenceRequest $a) => $this->present($a, $me)),
+            // Who an absence can be recorded for (with «add»)
+            'members' => $records
+                ? User::where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))->orderBy('first_name')->get()
+                    ->map(fn (User $u) => ['id' => $u->id, 'name' => $u->name])->values()
+                : [],
         ]);
     }
 
@@ -45,13 +54,48 @@ class AbsenceController extends Controller
         return response()->json(['data' => $this->present($a->fresh(['user', 'decider']), $me)], 201);
     }
 
-    /** Its member's own, while not answered yet */
+    /** «add»: an absence recorded for one or more members (a day or several), unjustified; each member is told */
+    public function record(Request $request)
+    {
+        $me = $request->user();
+        RolePermissions::require($me, [['absences', 'add']]);
+        $data = $request->validate([
+            'user_ids' => 'required|array|min:1',
+            'user_ids.*' => 'integer|exists:users,id',
+            'start_date' => 'required|date',
+            'end_date' => 'nullable|date|after_or_equal:start_date',
+            'reason' => 'nullable|string|max:500',
+        ], [
+            'user_ids.required' => 'اختر العضو',
+            'start_date.required' => 'اختر التاريخ',
+            'end_date.after_or_equal' => 'تاريخ النهاية قبل البداية',
+        ]);
+        $reason = trim((string) ($data['reason'] ?? '')) ?: 'غياب';
+        $end = $data['end_date'] ?? $data['start_date'];
+
+        foreach (array_unique($data['user_ids']) as $id) {
+            $a = AbsenceRequest::create([
+                'user_id' => $id,
+                'reason' => $reason,
+                'start_date' => $data['start_date'],
+                'end_date' => $end,
+                'status' => 'unjustified',
+                'recorded_by' => $me->id,
+            ]);
+            Push::send((int) $id, 'تم تسجيل غيابك', $this->days($a) . ' · يمكنك إرفاق مبرر', ['link' => '/absences'], $me->id);
+        }
+
+        return response()->json(['message' => 'تم التسجيل'], 201);
+    }
+
+    /** Its member's own, while not answered yet, in the ten minutes after it was sent */
     public function update(Request $request)
     {
         $me = $request->user();
         $a = AbsenceRequest::findOrFail((int) $request->input('id'));
         abort_unless((int) $a->user_id === (int) $me->id, 403, 'لا يمكنك تعديله');
         abort_unless($a->status === 'pending', 422, 'تمت الإجابة على الطلب');
+        Leaders::guardEdit($me, $a->created_at);
         $a->update($this->validated($request));
         $this->takeFile($request, $a);
 
@@ -76,7 +120,7 @@ class AbsenceController extends Controller
         return response()->json(['data' => $this->present($a->fresh(['user', 'decider']), $me)]);
     }
 
-    /** Several (ids): one's own while not answered, or anyone's with «delete» */
+    /** Several (ids): one's own while not answered, or anyone's with «delete» — in the ten minutes after it was sent */
     public function destroy(Request $request)
     {
         $me = $request->user();
@@ -84,7 +128,10 @@ class AbsenceController extends Controller
         $list = AbsenceRequest::whereIn('id', $request->ids)->get();
         $canDelete = RolePermissions::can($me, 'absences', 'delete');
         foreach ($list as $a) {
-            abort_unless($canDelete || ((int) $a->user_id === (int) $me->id && $a->status === 'pending'), 403, 'لا يمكنك حذفه');
+            $own = (int) $a->user_id === (int) $me->id && $a->status === 'pending';
+            $recordedByMe = (int) $a->recorded_by === (int) $me->id;
+            abort_unless($canDelete || $own || $recordedByMe, 403, 'لا يمكنك حذفه');
+            Leaders::guardEdit($me, $a->created_at);
         }
         $list->each(function (AbsenceRequest $a) {
             $this->drop($a->attachment);
@@ -102,13 +149,24 @@ class AbsenceController extends Controller
         $data = $request->validate([
             'ids' => 'required|array|min:1',
             'ids.*' => 'integer|exists:absence_requests,id',
-            'status' => ['required', Rule::in(['approved', 'rejected', 'pending'])],
+            'status' => ['required', Rule::in(['approved', 'rejected', 'pending', 'unjustified'])],
             'reason' => 'nullable|string|max:500',
         ]);
         $reason = trim((string) ($data['reason'] ?? ''));
-        abort_if($data['status'] === 'rejected' && $reason === '', 422, 'اكتب سبب الرفض');
 
         AbsenceRequest::whereIn('id', $data['ids'])->get()->each(function (AbsenceRequest $a) use ($data, $reason, $me) {
+            // A recorded one is justified (approved) or not (unjustified); a request is accepted, refused or waiting
+            $status = $a->recorded_by
+                ? ($data['status'] === 'approved' ? 'approved' : 'unjustified')
+                : ($data['status'] === 'unjustified' ? 'rejected' : $data['status']);
+            if ($a->recorded_by) {
+                $a->update(['status' => $status, 'decided_by' => $status === 'approved' ? $me->id : null, 'decided_at' => $status === 'approved' ? now() : null, 'reject_reason' => null]);
+                Push::send($a->user_id, $status === 'approved' ? 'تم تبرير غيابك' : 'غيابك غير مبرر', $this->days($a), ['link' => '/absences'], $me->id);
+
+                return;
+            }
+            abort_if($status === 'rejected' && $reason === '', 422, 'اكتب سبب الرفض');
+            $data['status'] = $status;
             $a->update([
                 'status' => $data['status'],
                 'decided_by' => $data['status'] === 'pending' ? null : $me->id,
@@ -187,10 +245,16 @@ class AbsenceController extends Controller
             'days' => (int) $a->start_date->diffInDays($a->end_date) + 1,
             'attachment' => $a->attachment,
             'status' => $a->status,
+            // Recorded by a manager (not asked for)
+            'recorded' => (bool) $a->recorded_by,
+            'recorded_by' => $a->recorder?->name,
+            'recorded_by_me' => (int) $a->recorded_by === (int) $me->id,
             'decided_by' => $a->decider?->name,
             'decided_at' => $a->decided_at?->format('Y-m-d H:i'),
             'reject_reason' => $a->reject_reason,
             'created_at' => $a->created_at?->format('Y-m-d H:i'),
+            // Until when it may still be edited or deleted (ms; null: always, a leader)
+            'editable_until' => Leaders::editableUntil($me, $a->created_at),
         ];
     }
 

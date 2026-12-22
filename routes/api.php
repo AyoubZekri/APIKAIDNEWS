@@ -144,6 +144,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // «الغيابات»: one's own requests; with «approve» all of them, accepted or refused
     Route::get('/absences', [\App\Http\Controllers\Api\AbsenceController::class, 'index']);
     Route::post('/absences/create', [\App\Http\Controllers\Api\AbsenceController::class, 'store']);
+    Route::post('/absences/record', [\App\Http\Controllers\Api\AbsenceController::class, 'record']);
     Route::post('/absences/update', [\App\Http\Controllers\Api\AbsenceController::class, 'update']);
     Route::post('/absences/attach', [\App\Http\Controllers\Api\AbsenceController::class, 'attach']);
     Route::post('/absences/delete', [\App\Http\Controllers\Api\AbsenceController::class, 'destroy']);
