@@ -221,7 +221,7 @@ class TaskController extends Controller
         return response()->json(['data' => $this->present($this->tasks()->find($task->id))]);
     }
 
-    private const STATUS_WORDS = ['new' => 'جديدة', 'in_progress' => 'قيد التنفيذ', 'on_hold' => 'معلّقة', 'done' => 'منجزة', 'cancelled' => 'ملغاة'];
+    private const STATUS_WORDS = ['new' => 'جديدة', 'in_progress' => 'طور الإنجاز', 'on_hold' => 'معلّقة', 'done' => 'منجزة', 'cancelled' => 'ملغاة'];
 
     /** A task given to a member (or to another one): told on the phone, by its kind */
     private function pushGiven(Task $task, Request $request, ?array $to = null): void

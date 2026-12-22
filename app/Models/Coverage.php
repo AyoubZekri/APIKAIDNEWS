@@ -36,8 +36,8 @@ class Coverage extends Model
         return $start->copy()->subMinutes(self::REMINDERS[count(self::REMINDERS) - 1]);
     }
 
-    /** Its state: none (to come), done («تمّت») or cancelled («أُلغيت»); done_at / done_by: when and who set it */
-    public const STATES = ['done', 'cancelled'];
+    /** Its state: none (to come), in progress («طور الإنجاز»), done («تمّت») or cancelled («أُلغيت»); done_at / done_by: when and who set it */
+    public const STATES = ['in_progress', 'done', 'cancelled'];
 
     protected $fillable = ['title', 'date', 'user_id', 'slot_id', 'poster_path', 'status', 'done_at', 'done_by', 'note', 'task_id', 'created_by'];
 

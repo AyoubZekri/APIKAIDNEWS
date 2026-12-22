@@ -140,6 +140,11 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/feedback/update', [\App\Http\Controllers\Api\FeedbackController::class, 'update']);
     Route::post('/feedback/delete', [\App\Http\Controllers\Api\FeedbackController::class, 'destroy']);
     Route::post('/feedback/reply', [\App\Http\Controllers\Api\FeedbackController::class, 'reply']);
+    // «الإشهارات»
+    Route::get('/ads', [\App\Http\Controllers\Api\AdvertisementController::class, 'index']);
+    Route::post('/ads/create', [\App\Http\Controllers\Api\AdvertisementController::class, 'store']);
+    Route::post('/ads/update', [\App\Http\Controllers\Api\AdvertisementController::class, 'update']);
+    Route::post('/ads/delete', [\App\Http\Controllers\Api\AdvertisementController::class, 'destroy']);
 
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);
