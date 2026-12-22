@@ -91,7 +91,7 @@ class AdvertisementController extends Controller
             'contract_end' => $av ? 'nullable|date' : 'prohibited',
             'price' => 'required|numeric|min:0|max:999999999',
             'paid' => $av ? 'prohibited' : 'nullable|numeric|min:0|lte:price',
-            'image' => $av ? 'prohibited' : 'nullable|image|mimes:jpeg,png,jpg,webp|max:5120',
+            'image' => $av ? 'prohibited' : 'nullable|file|mimes:jpeg,png,jpg,webp,pdf|max:5120',
         ], [
             'type.required' => 'اختر النوع',
             'name.required' => $av ? 'أدخل الاسم أو المؤسسة' : 'أدخل اسم العميل',
@@ -100,8 +100,8 @@ class AdvertisementController extends Controller
             'price.numeric' => 'السعر غير صحيح',
             'paid.numeric' => 'المبلغ المدفوع غير صحيح',
             'paid.lte' => 'المبلغ المدفوع أكبر من السعر',
-            'image.image' => 'صورة فقط',
-            'image.max' => 'الصورة أكبر من 5 ميغا',
+            'image.mimes' => 'صورة أو ملف PDF فقط',
+            'image.max' => 'الملف أكبر من 5 ميغا',
         ]);
         unset($data['image']);
         $data['type'] = $type;
