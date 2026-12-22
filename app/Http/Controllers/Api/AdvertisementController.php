@@ -4,10 +4,13 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Advertisement;
+use App\Models\Fund;
+use App\Models\FundTransaction;
 use App\Models\User;
 use App\Services\Leaders;
 use App\Services\RolePermissions;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\Rule;
@@ -27,7 +30,27 @@ class AdvertisementController extends Controller
         return response()->json([
             'data' => Advertisement::with('creator:id,first_name,last_name')->latest()->latest('id')->limit(2000)->get()
                 ->map(fn (Advertisement $a) => $this->present($a, $me)),
+            // Where a payment is received (the pay dialog's choice)
+            'funds' => $this->funds(),
         ]);
+    }
+
+    /** «مستحقات لم تستلم» (on the debts page): the ads with something still to pay */
+    public function receivables(Request $request)
+    {
+        $me = $request->user();
+        RolePermissions::require($me, [['debts', 'view'], ['ads', 'view'], ['ads', 'pay'], ['ads', 'edit']]);
+
+        return response()->json([
+            'data' => Advertisement::whereRaw('COALESCE(paid, 0) < price')->latest()->latest('id')->limit(2000)->get()
+                ->map(fn (Advertisement $a) => $this->present($a, $me)),
+            'funds' => $this->funds(),
+        ]);
+    }
+
+    private function funds()
+    {
+        return Fund::orderBy('name')->get(['id', 'name'])->map(fn (Fund $f) => ['id' => $f->id, 'name' => $f->name]);
     }
 
     public function store(Request $request)
@@ -77,15 +100,23 @@ class AdvertisementController extends Controller
         return response()->json(['message' => 'تم الحذف']);
     }
 
-    /** A payment on one (either kind): added to what was paid, at most what is left (not bound to the ten minutes) */
+    /**
+     * A payment on one (either kind): added to what was paid, at most what is left (not bound to the ten minutes), and
+     * deposited in a fund as an income
+     */
     public function pay(Request $request)
     {
         $me = $request->user();
-        RolePermissions::require($me, [['ads', 'pay']]);
+        // Its own right «pay», or the right to edit
+        RolePermissions::require($me, [['ads', 'pay'], ['ads', 'edit']]);
         $request->validate([
             'id' => 'required|integer|exists:advertisements,id',
             'amount' => 'required|numeric|gt:0',
+            'fund_id' => 'required|integer|exists:funds,id',
+            'date' => 'nullable|date',
         ], [
+            'fund_id.required' => 'اختر الصندوق',
+            'fund_id.exists' => 'الصندوق غير موجود',
             'amount.required' => 'اكتب المبلغ',
             'amount.numeric' => 'المبلغ غير صحيح',
             'amount.gt' => 'اكتب المبلغ',
@@ -96,7 +127,21 @@ class AdvertisementController extends Controller
         if ($amount > $left + 0.001) {
             throw ValidationException::withMessages(['amount' => $left > 0 ? 'المبلغ أكبر من الباقي' : 'الإشهار خالص']);
         }
-        $ad->update(['paid' => round((float) ($ad->paid ?? 0) + $amount, 2)]);
+        // The money comes in: a deposit (إيداع) in the fund chosen, counted with «المداخيل»
+        DB::transaction(function () use ($ad, $amount, $request, $me) {
+            $fund = Fund::lockForUpdate()->findOrFail($request->fund_id);
+            FundTransaction::create([
+                'fund_id' => $fund->id,
+                'type' => 'إيداع',
+                'amount' => $amount,
+                'transaction_date' => $request->input('date') ?: now()->toDateString(),
+                'description' => 'إشهار (' . ($ad->type === 'newspaper' ? 'جريدة' : 'سمعي بصري') . '): ' . $ad->name,
+                'created_by' => $me->id,
+            ]);
+            $fund->current_balance = round((float) $fund->current_balance + $amount, 2);
+            $fund->save();
+            $ad->update(['paid' => round((float) ($ad->paid ?? 0) + $amount, 2)]);
+        });
 
         return response()->json(['message' => 'تم الدفع', 'data' => $this->present($ad->fresh(), $me)]);
     }

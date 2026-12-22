@@ -146,6 +146,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/ads/update', [\App\Http\Controllers\Api\AdvertisementController::class, 'update']);
     Route::post('/ads/delete', [\App\Http\Controllers\Api\AdvertisementController::class, 'destroy']);
     Route::post('/ads/pay', [\App\Http\Controllers\Api\AdvertisementController::class, 'pay']);
+    Route::get('/ads/receivables', [\App\Http\Controllers\Api\AdvertisementController::class, 'receivables']);
 
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);
