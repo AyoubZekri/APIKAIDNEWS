@@ -8,20 +8,21 @@ use App\Models\User;
 use App\Services\Leaders;
 use App\Services\RolePermissions;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\Rule;
 
 /**
  * «الإشهارات»: audiovisual ones (a contract: client, legal representative, address, phone, email, its end, its price)
- * and newspaper ones (a picture, client, phone, price, paid). Its rights: view, add, edit, delete (edit and delete in
- * the ten minutes after, a leader always).
+ * and newspaper ones (a picture or file, client, phone, price); both with what was paid. Its rights: view, add, edit,
+ * pay (a payment added to what was paid), delete (edit and delete in the ten minutes after, a leader always).
  */
 class AdvertisementController extends Controller
 {
     public function index(Request $request)
     {
         $me = $request->user();
-        RolePermissions::require($me, [['ads', 'view'], ['ads', 'add'], ['ads', 'edit'], ['ads', 'delete']]);
+        RolePermissions::require($me, [['ads', 'view'], ['ads', 'add'], ['ads', 'edit'], ['ads', 'pay'], ['ads', 'delete']]);
 
         return response()->json([
             'data' => Advertisement::with('creator:id,first_name,last_name')->latest()->latest('id')->limit(2000)->get()
@@ -76,6 +77,30 @@ class AdvertisementController extends Controller
         return response()->json(['message' => 'تم الحذف']);
     }
 
+    /** A payment on one (either kind): added to what was paid, at most what is left (not bound to the ten minutes) */
+    public function pay(Request $request)
+    {
+        $me = $request->user();
+        RolePermissions::require($me, [['ads', 'pay']]);
+        $request->validate([
+            'id' => 'required|integer|exists:advertisements,id',
+            'amount' => 'required|numeric|gt:0',
+        ], [
+            'amount.required' => 'اكتب المبلغ',
+            'amount.numeric' => 'المبلغ غير صحيح',
+            'amount.gt' => 'اكتب المبلغ',
+        ]);
+        $ad = Advertisement::findOrFail($request->id);
+        $left = round((float) $ad->price - (float) ($ad->paid ?? 0), 2);
+        $amount = round((float) $request->amount, 2);
+        if ($amount > $left + 0.001) {
+            throw ValidationException::withMessages(['amount' => $left > 0 ? 'المبلغ أكبر من الباقي' : 'الإشهار خالص']);
+        }
+        $ad->update(['paid' => round((float) ($ad->paid ?? 0) + $amount, 2)]);
+
+        return response()->json(['message' => 'تم الدفع', 'data' => $this->present($ad->fresh(), $me)]);
+    }
+
     /** Its fields by its type ($type: an existing one keeps its own) */
     private function validated(Request $request, ?string $type = null): array
     {
@@ -90,7 +115,7 @@ class AdvertisementController extends Controller
             'email' => $av ? 'nullable|email|max:150' : 'prohibited',
             'contract_end' => $av ? 'nullable|date' : 'prohibited',
             'price' => 'required|numeric|min:0|max:999999999',
-            'paid' => $av ? 'prohibited' : 'nullable|numeric|min:0|lte:price',
+            'paid' => 'nullable|numeric|min:0|lte:price',
             'image' => $av ? 'prohibited' : 'nullable|file|mimes:jpeg,png,jpg,webp,pdf|max:5120',
         ], [
             'type.required' => 'اختر النوع',
