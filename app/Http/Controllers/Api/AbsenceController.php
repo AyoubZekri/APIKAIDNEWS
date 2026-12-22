@@ -12,7 +12,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\Rule;
 
 /**
- * «الغيابات»: every member asks for their own (a reason, the days, a note, a proof now or later) and sees theirs;
+ * «الغيابات»: every member asks for their own (its reason, a day or several, a proof now or later) and sees theirs;
  * with «approve» all of them, accepted or refused (the member is told); «delete» anyone's.
  */
 class AbsenceController extends Controller
@@ -40,7 +40,7 @@ class AbsenceController extends Controller
         }
 
         // Who answers is told
-        Push::send($this->approvers(), 'طلب غياب جديد', "{$me->name}: " . AbsenceRequest::REASON_LABEL[$a->reason] . ' · ' . $this->days($a), ['link' => '/absences'], $me->id);
+        Push::send($this->approvers(), 'طلب غياب جديد', "{$me->name}: {$a->reason} · " . $this->days($a), ['link' => '/absences'], $me->id);
 
         return response()->json(['data' => $this->present($a->fresh(['user', 'decider']), $me)], 201);
     }
@@ -128,23 +128,20 @@ class AbsenceController extends Controller
     private function validated(Request $request): array
     {
         $data = $request->validate([
-            'reason' => ['required', Rule::in(AbsenceRequest::REASONS)],
+            'reason' => 'required|string|max:500',
             'start_date' => 'required|date',
             'end_date' => 'nullable|date|after_or_equal:start_date',
-            'half_day' => 'nullable|boolean',
-            'note' => 'nullable|string|max:2000',
             'attachment' => 'nullable|file|mimes:jpeg,png,jpg,webp,pdf|max:5120',
         ], [
-            'reason.required' => 'اختر السبب',
+            'reason.required' => 'اكتب السبب',
             'start_date.required' => 'اختر التاريخ',
             'end_date.after_or_equal' => 'تاريخ النهاية قبل البداية',
             'attachment.max' => 'الملف أكبر من 5 ميغا',
             'attachment.mimes' => 'صورة أو PDF فقط',
         ]);
         unset($data['attachment']);
+        $data['reason'] = trim($data['reason']);
         $data['end_date'] = $data['end_date'] ?? $data['start_date'];
-        // Half a day: one day only
-        $data['half_day'] = (bool) ($data['half_day'] ?? false) && $data['end_date'] === $data['start_date'];
 
         return $data;
     }
@@ -160,12 +157,12 @@ class AbsenceController extends Controller
         }
     }
 
-    /** «يوم 2026/12/22», «نصف يوم 2026/12/22» or «من 2026/12/22 إلى 2026/12/24» */
+    /** «يوم 2026/12/22» or «من 2026/12/22 إلى 2026/12/24» */
     private function days(AbsenceRequest $a): string
     {
         $s = $a->start_date->format('Y/m/d');
         if ($a->start_date->equalTo($a->end_date)) {
-            return ($a->half_day ? 'نصف يوم ' : 'يوم ') . $s;
+            return 'يوم ' . $s;
         }
 
         return "من {$s} إلى " . $a->end_date->format('Y/m/d');
@@ -187,9 +184,7 @@ class AbsenceController extends Controller
             'reason' => $a->reason,
             'start_date' => $a->start_date?->format('Y-m-d'),
             'end_date' => $a->end_date?->format('Y-m-d'),
-            'days' => $a->half_day ? 0.5 : $a->start_date->diffInDays($a->end_date) + 1,
-            'half_day' => $a->half_day,
-            'note' => $a->note,
+            'days' => (int) $a->start_date->diffInDays($a->end_date) + 1,
             'attachment' => $a->attachment,
             'status' => $a->status,
             'decided_by' => $a->decider?->name,

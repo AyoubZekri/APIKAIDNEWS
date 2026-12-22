@@ -4,7 +4,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
-/** «الغيابات»: a member's absence request (its reason, days, note, proof) and its answer */
+/** «الغيابات»: a member's absence request (its reason as written, its days, a proof) and its answer */
 return new class extends Migration
 {
     public function up(): void
@@ -12,11 +12,9 @@ return new class extends Migration
         Schema::create('absence_requests', function (Blueprint $table) {
             $table->id();
             $table->foreignId('user_id')->constrained('users')->cascadeOnDelete();
-            $table->string('reason', 20); // sick | family | admin | vacation | other
+            $table->string('reason', 500);
             $table->date('start_date');
             $table->date('end_date');
-            $table->boolean('half_day')->default(false);
-            $table->text('note')->nullable();
             $table->string('attachment')->nullable();
             $table->string('status', 20)->default('pending'); // pending | approved | rejected
             $table->foreignId('decided_by')->nullable()->constrained('users')->nullOnDelete();
