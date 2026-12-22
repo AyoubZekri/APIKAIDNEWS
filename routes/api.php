@@ -140,6 +140,14 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/feedback/update', [\App\Http\Controllers\Api\FeedbackController::class, 'update']);
     Route::post('/feedback/delete', [\App\Http\Controllers\Api\FeedbackController::class, 'destroy']);
     Route::post('/feedback/reply', [\App\Http\Controllers\Api\FeedbackController::class, 'reply']);
+
+    // «الغيابات»: one's own requests; with «approve» all of them, accepted or refused
+    Route::get('/absences', [\App\Http\Controllers\Api\AbsenceController::class, 'index']);
+    Route::post('/absences/create', [\App\Http\Controllers\Api\AbsenceController::class, 'store']);
+    Route::post('/absences/update', [\App\Http\Controllers\Api\AbsenceController::class, 'update']);
+    Route::post('/absences/attach', [\App\Http\Controllers\Api\AbsenceController::class, 'attach']);
+    Route::post('/absences/delete', [\App\Http\Controllers\Api\AbsenceController::class, 'destroy']);
+    Route::post('/absences/decide', [\App\Http\Controllers\Api\AbsenceController::class, 'decide']);
     // «الإشهارات»
     Route::get('/ads', [\App\Http\Controllers\Api\AdvertisementController::class, 'index']);
     Route::post('/ads/create', [\App\Http\Controllers\Api\AdvertisementController::class, 'store']);
