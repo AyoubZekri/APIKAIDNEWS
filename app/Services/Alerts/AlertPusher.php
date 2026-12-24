@@ -28,6 +28,7 @@ class AlertPusher
         'program' => ['tasks'],
         // «تقويم التغطيات»: each coverage is an appointment's task
         'coverages' => ['tasks'],
+        'equipment-operations' => ['equipment'],
     ];
 
     /** Saves that tell their own news (a chat message, a phone's token), or nothing anyone is alerted of */
@@ -149,6 +150,7 @@ class AlertPusher
         return array_merge(
             $safe('tasks', fn () => $r->myTasks($list($get('/tasks/mine'), 'data'))),
             $safe('tasks', fn () => $manage && $can('tasks') ? $r->managerTasks($list($get('/tasks'), 'data'), $me, $user->name) : []),
+            $safe('equipment', fn () => $can('equipmentOperations') ? $r->equipmentDue($list($get('/equipment-operations/due'), 'data')) : []),
         );
     }
 

@@ -4,10 +4,11 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 
-/** «الشكاوي والآراء والاقتراحات»: a complaint, an opinion or a suggestion, its state and the answer */
+/** «الانشغالات»: a complaint, a suggestion or a request, its state and the answer */
 class Feedback extends Model
 {
-    public const KINDS = ['complaint', 'opinion', 'suggestion'];
+    // «opinion»: no longer offered, kept for the old ones (and for the phones not updated yet)
+    public const KINDS = ['complaint', 'suggestion', 'request', 'opinion'];
     public const STATUSES = ['new', 'in_progress', 'done', 'rejected'];
 
     protected $table = 'feedbacks';

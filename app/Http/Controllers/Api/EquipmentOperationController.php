@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * «عمليات العتاد» (OEO's page): equipment handed to a member on a date (each item with its quantity and its state),
+ * «عمليات العتاد» (OEO's page): equipment handed to a member, or lent outside (a name), on a date (each item with its quantity and its state),
  * then given back item by item (its date and state). The store's count follows: less when handed, more when returned.
  */
 class EquipmentOperationController extends Controller
@@ -35,6 +35,25 @@ class EquipmentOperationController extends Controller
         ]);
     }
 
+    /** What was lent outside and is still out, with its return day: for the alerts (light: no members, no old ones) */
+    public function due(Request $request)
+    {
+        RolePermissions::require($request->user(), [['equipmentOperations', 'view']]);
+
+        return response()->json([
+            'data' => EquipmentOperation::whereNotNull('external_name')->whereNotNull('due_back')
+                ->whereHas('movements', fn ($q) => $q->where('movement_status', EquipmentMovement::HANDED))
+                ->with(['movements' => fn ($q) => $q->where('movement_status', EquipmentMovement::HANDED)->with('equipment:id,name')])
+                ->orderBy('due_back')->get()
+                ->map(fn ($o) => [
+                    'id' => $o->id,
+                    'external_name' => $o->external_name,
+                    'due_back' => $o->due_back->format('Y-m-d'),
+                    'items' => $o->movements->map(fn ($m) => ($m->equipment?->name ?? 'عتاد') . " ×{$m->quantity}")->implode('، '),
+                ]),
+        ]);
+    }
+
     public function store(Request $request)
     {
         RolePermissions::require($request->user(), [['equipmentOperations', 'handover']]);
@@ -43,7 +62,9 @@ class EquipmentOperationController extends Controller
         $operation = DB::transaction(function () use ($data, $request) {
             $operation = EquipmentOperation::create([
                 'member_id' => $data['member_id'],
+                'external_name' => $data['external_name'],
                 'operation_date' => $data['operation_date'],
+                'due_back' => $data['due_back'],
                 'added_by' => $request->user()->id,
             ]);
             $this->hand($operation, $data['items'], $data['operation_date']);
@@ -65,7 +86,7 @@ class EquipmentOperationController extends Controller
             $operation = EquipmentOperation::with('movements')->lockForUpdate()->findOrFail($request->id);
             $this->restock($operation);
             $operation->movements()->delete();
-            $operation->update(['member_id' => $data['member_id'], 'operation_date' => $data['operation_date']]);
+            $operation->update(['member_id' => $data['member_id'], 'external_name' => $data['external_name'], 'operation_date' => $data['operation_date'], 'due_back' => $data['due_back']]);
             $this->hand($operation, $data['items'], $data['operation_date']);
 
             return $operation;
@@ -140,20 +161,30 @@ class EquipmentOperationController extends Controller
 
     private function validated(Request $request): array
     {
-        return $request->validate([
-            'member_id' => 'required|exists:users,id',
+        $data = $request->validate([
+            'member_id' => 'nullable|required_without:external_name|exists:users,id',
+            'external_name' => 'nullable|string|max:255',
             'operation_date' => 'required|date',
+            'due_back' => 'nullable|required_with:external_name|date|after_or_equal:operation_date',
             'items' => 'required|array|min:1',
             'items.*.equipment_id' => 'required|exists:equipments,id',
             'items.*.quantity' => 'required|integer|min:1',
             'items.*.condition' => 'required|string|max:255',
         ], [
-            'member_id.required' => 'اختر العضو',
+            'member_id.required_without' => 'اختر العضو',
             'operation_date.required' => 'التاريخ مطلوب',
+            'due_back.required_with' => 'حدد تاريخ الإرجاع',
+            'due_back.after_or_equal' => 'تاريخ الإرجاع قبل تاريخ التسليم',
             'items.required' => 'أضف عتاداً واحداً على الأقل',
             'items.min' => 'أضف عتاداً واحداً على الأقل',
             'items.*.condition.required' => 'حالة العتاد مطلوبة',
         ]);
+        // One receiver: the name outside (with its return day), else the member
+        $data['external_name'] = $data['external_name'] ?? null;
+        $data['due_back'] = $data['external_name'] ? $data['due_back'] : null;
+        $data['member_id'] = $data['external_name'] ? null : $data['member_id'];
+
+        return $data;
     }
 
     /** The items handed: each taken from the store (enough of it, or nothing is saved) */

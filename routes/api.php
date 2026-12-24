@@ -89,6 +89,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/equipments/update', [App\Http\Controllers\Api\EquipmentController::class, 'update']);
     Route::post('/equipments/delete', [App\Http\Controllers\Api\EquipmentController::class, 'destroy']);
     Route::get('/equipment-operations', [App\Http\Controllers\Api\EquipmentOperationController::class, 'index']);
+    Route::get('/equipment-operations/due', [App\Http\Controllers\Api\EquipmentOperationController::class, 'due']);
     Route::post('/equipment-operations/create', [App\Http\Controllers\Api\EquipmentOperationController::class, 'store']);
     Route::post('/equipment-operations/update', [App\Http\Controllers\Api\EquipmentOperationController::class, 'update']);
     Route::post('/equipment-operations/delete', [App\Http\Controllers\Api\EquipmentOperationController::class, 'destroy']);
@@ -134,7 +135,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/coffee-types/create', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'storeType']);
     Route::post('/coffee-types/update', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'updateType']);
     Route::post('/coffee-types/delete', [\App\Http\Controllers\Api\TransportCoffeeController::class, 'destroyType']);
-    // «الشكاوي والآراء والاقتراحات»: everyone writes and sees their own; view = all, reply = state and answer, delete
+    // «الانشغالات»: everyone writes and sees their own; view = all, reply = state and answer, delete
     Route::get('/feedback', [\App\Http\Controllers\Api\FeedbackController::class, 'index']);
     Route::post('/feedback/create', [\App\Http\Controllers\Api\FeedbackController::class, 'store']);
     Route::post('/feedback/update', [\App\Http\Controllers\Api\FeedbackController::class, 'update']);

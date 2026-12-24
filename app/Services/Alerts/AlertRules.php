@@ -15,6 +15,9 @@ class AlertRules
 {
     private const TZ = 'Africa/Algiers';
 
+    /** A day's alert comes in the morning, not at midnight */
+    private const DAY_HOUR = 8;
+
     private Carbon $now;
 
     public function __construct(?Carbon $now = null)
@@ -95,6 +98,23 @@ class AlertRules
     private static function alert(string $key, string $title, string $heading, string $detail, string $link, string $space): array
     {
         return compact('key', 'title', 'heading', 'detail', 'link', 'space');
+    }
+
+    // ── Equipment lent outside: its return day came (told once, then it stays until all is back) ──
+
+    public function equipmentDue(array $loans): array
+    {
+        $out = [];
+        foreach ($loans as $l) {
+            $day = $this->at($l['due_back'] ?? null);
+            if (!$day || $this->now->lt($day->copy()->setTime(self::DAY_HOUR, 0))) {
+                continue;
+            }
+            $out[] = self::alert("equip:back:{$l['id']}:{$l['due_back']}", 'حان إرجاع عتاد', $l['external_name'] ?? '',
+                self::join([self::clip($l['items'] ?? ''), self::day($day)]), "/equipment-operations?operation={$l['id']}", 'management');
+        }
+
+        return $out;
     }
 
     // ── Tasks (what the clock brings: late, deadline near; the management's too) ──

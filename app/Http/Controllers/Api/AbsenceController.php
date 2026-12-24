@@ -23,7 +23,8 @@ class AbsenceController extends Controller
     {
         $me = $request->user();
         $all = RolePermissions::can($me, 'absences', 'approve');
-        $records = RolePermissions::can($me, 'absences', 'add');
+        // Recording one: with «add», or with «approve» (who answers the requests)
+        $records = RolePermissions::canAny($me, [['absences', 'add'], ['absences', 'approve']]);
 
         return response()->json([
             'data' => AbsenceRequest::with(['user:id,first_name,last_name,photo,position', 'decider:id,first_name,last_name', 'recorder:id,first_name,last_name'])
@@ -32,6 +33,8 @@ class AbsenceController extends Controller
                 ->latest()->latest('id')->limit(1000)->get()
                 ->map(fn (AbsenceRequest $a) => $this->present($a, $me)),
             // Who an absence can be recorded for (with «add»)
+            // «القائد» asks for no absence
+            'can_request' => ! Leaders::isLeader($me),
             'members' => $records
                 ? User::where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))->orderBy('first_name')->get()
                     ->map(fn (User $u) => ['id' => $u->id, 'name' => $u->name])->values()
@@ -42,6 +45,7 @@ class AbsenceController extends Controller
     public function store(Request $request)
     {
         $me = $request->user();
+        abort_if(Leaders::isLeader($me), 403, 'لا يمكنك طلب غياب');
         $data = $this->validated($request);
         $a = AbsenceRequest::create($data + ['user_id' => $me->id, 'status' => 'pending']);
         if ($request->hasFile('attachment')) {
@@ -54,11 +58,11 @@ class AbsenceController extends Controller
         return response()->json(['data' => $this->present($a->fresh(['user', 'decider']), $me)], 201);
     }
 
-    /** «add»: an absence recorded for one or more members (a day or several), unjustified; each member is told */
+    /** «add» (or «approve»): an absence recorded for one or more members (a day or several), unjustified; each member is told */
     public function record(Request $request)
     {
         $me = $request->user();
-        RolePermissions::require($me, [['absences', 'add']]);
+        RolePermissions::require($me, [['absences', 'add'], ['absences', 'approve']]);
         $data = $request->validate([
             'user_ids' => 'required|array|min:1',
             'user_ids.*' => 'integer|exists:users,id',
@@ -73,7 +77,14 @@ class AbsenceController extends Controller
         $reason = trim((string) ($data['reason'] ?? '')) ?: 'غياب';
         $end = $data['end_date'] ?? $data['start_date'];
 
-        foreach (array_unique($data['user_ids']) as $id) {
+        // Who is already recorded absent in those days: not recorded twice
+        $taken = AbsenceRequest::whereNotNull('recorded_by')->whereIn('user_id', $data['user_ids'])
+            ->whereDate('start_date', '<=', $end)->whereDate('end_date', '>=', $data['start_date'])
+            ->pluck('user_id')->map(fn ($id) => (int) $id)->all();
+        $ids = array_values(array_diff(array_map('intval', array_unique($data['user_ids'])), $taken));
+        abort_if(! $ids, 422, 'غيابهم مسجل من قبل');
+
+        foreach ($ids as $id) {
             $a = AbsenceRequest::create([
                 'user_id' => $id,
                 'reason' => $reason,
@@ -113,6 +124,10 @@ class AbsenceController extends Controller
         $a = AbsenceRequest::findOrFail((int) $request->input('id'));
         abort_unless((int) $a->user_id === (int) $me->id, 403, 'لا يمكنك تعديله');
         $this->takeFile($request, $a);
+        // A recorded one still unjustified: its new proof waits for an answer
+        if ($a->recorded_by && $a->status === 'unjustified') {
+            $a->update(['decided_by' => null, 'decided_at' => null]);
+        }
         if ($a->status !== 'pending') {
             Push::send($this->approvers(), 'مبرر غياب', "{$me->name} أضاف مبرراً لغيابه", ['link' => '/absences'], $me->id);
         }
@@ -141,7 +156,7 @@ class AbsenceController extends Controller
         return response()->json(['message' => 'تم الحذف']);
     }
 
-    /** «approve»: several accepted or refused at once (a refusal says why); each member is told */
+    /** «approve»: several accepted or refused at once (a refusal may say why); each member is told */
     public function decide(Request $request)
     {
         $me = $request->user();
@@ -160,22 +175,22 @@ class AbsenceController extends Controller
                 ? ($data['status'] === 'approved' ? 'approved' : 'unjustified')
                 : ($data['status'] === 'unjustified' ? 'rejected' : $data['status']);
             if ($a->recorded_by) {
-                $a->update(['status' => $status, 'decided_by' => $status === 'approved' ? $me->id : null, 'decided_at' => $status === 'approved' ? now() : null, 'reject_reason' => null]);
+                // Answered either way (a proof sent later waits again)
+                $a->update(['status' => $status, 'decided_by' => $me->id, 'decided_at' => now(), 'reject_reason' => null]);
                 Push::send($a->user_id, $status === 'approved' ? 'تم تبرير غيابك' : 'غيابك غير مبرر', $this->days($a), ['link' => '/absences'], $me->id);
 
                 return;
             }
-            abort_if($status === 'rejected' && $reason === '', 422, 'اكتب سبب الرفض');
             $data['status'] = $status;
             $a->update([
                 'status' => $data['status'],
                 'decided_by' => $data['status'] === 'pending' ? null : $me->id,
                 'decided_at' => $data['status'] === 'pending' ? null : now(),
-                'reject_reason' => $data['status'] === 'rejected' ? $reason : null,
+                'reject_reason' => $data['status'] === 'rejected' && $reason !== '' ? $reason : null,
             ]);
             if ($data['status'] !== 'pending') {
                 $title = $data['status'] === 'approved' ? 'تم قبول طلب غيابك' : 'تم رفض طلب غيابك';
-                $body = $this->days($a) . ($data['status'] === 'rejected' ? " · {$reason}" : '');
+                $body = $this->days($a) . ($data['status'] === 'rejected' && $reason !== '' ? " · {$reason}" : '');
                 Push::send($a->user_id, $title, $body, ['link' => '/absences'], $me->id);
             }
         });

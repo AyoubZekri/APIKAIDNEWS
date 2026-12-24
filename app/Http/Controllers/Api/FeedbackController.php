@@ -13,12 +13,12 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\Rule;
 
 /**
- * «الشكاوي والآراء والاقتراحات»: every member writes one (always under their name) and sees
+ * «الانشغالات»: every member writes one (always under their name) and sees
  * their own; with «view» all of them; «reply» changes the state and answers (the writer is told); «delete».
  */
 class FeedbackController extends Controller
 {
-    private const KIND_LABEL = ['complaint' => 'شكوى', 'opinion' => 'رأي', 'suggestion' => 'اقتراح'];
+    private const KIND_LABEL = ['complaint' => 'شكوى', 'suggestion' => 'اقتراح', 'request' => 'طلب', 'opinion' => 'رأي'];
 
     public function index(Request $request)
     {
@@ -44,7 +44,7 @@ class FeedbackController extends Controller
         }
 
         // Who answers them is told
-        Push::send($this->answerers(), self::KIND_LABEL[$feedback->kind] . ' جديدة', "{$me->name}: {$feedback->body}", [], $me->id);
+        Push::send($this->answerers(), self::KIND_LABEL[$feedback->kind] . ($feedback->kind === 'complaint' ? ' جديدة' : ' جديد'), "{$me->name}: {$feedback->body}", [], $me->id);
 
         return response()->json(['data' => $this->present($feedback->fresh(['user', 'replier']), $me)], 201);
     }
