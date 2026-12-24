@@ -158,6 +158,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/ads/pay', [\App\Http\Controllers\Api\AdvertisementController::class, 'pay']);
     Route::get('/ads/receivables', [\App\Http\Controllers\Api\AdvertisementController::class, 'receivables']);
     Route::get('/ads/file', [\App\Http\Controllers\Api\AdvertisementController::class, 'file']);
+    // «الحقيبة المؤسسية الرقمية»: documents, links and notes
+    Route::get('/bag', [\App\Http\Controllers\Api\BagController::class, 'index']);
+    Route::get('/bag/file', [\App\Http\Controllers\Api\BagController::class, 'file']);
+    Route::post('/bag/create', [\App\Http\Controllers\Api\BagController::class, 'store']);
+    Route::post('/bag/update', [\App\Http\Controllers\Api\BagController::class, 'update']);
+    Route::post('/bag/delete', [\App\Http\Controllers\Api\BagController::class, 'destroy']);
 
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);
