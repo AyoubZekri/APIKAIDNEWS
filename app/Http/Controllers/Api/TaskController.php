@@ -576,7 +576,7 @@ class TaskController extends Controller
     private function validated(Request $request, bool $scheduled, bool $noDeadline = false): array
     {
         $data = $request->validate([
-            'title' => 'required|string|max:200',
+            'title' => 'required|string|max:1000',
             'details' => 'nullable|string|max:5000',
             'kind' => 'required|in:' . implode(',', Task::KINDS),
             'nature' => 'required|in:' . implode(',', Task::NATURES),

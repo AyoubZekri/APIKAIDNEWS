@@ -7,6 +7,7 @@ use App\Models\TaskMessage;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 /**
  * The tasks the appointments create:
@@ -218,7 +219,7 @@ class TaskSchedule
                     self::appointmentReminder($task);
                     return;
                 }
-                Push::send($task->memberIds(), 'موعد', $task->title . ($task->event_label ? ' · ' . $task->event_label : ''), ['task_id' => $task->id]);
+                Push::send($task->memberIds(), 'موعد', Str::limit($task->title, 90) . ($task->event_label ? ' · ' . $task->event_label : ''), ['task_id' => $task->id]);
             });
     }
 
@@ -228,7 +229,7 @@ class TaskSchedule
         $start = $task->due_at ? Carbon::parse($task->due_at->format('Y-m-d H:i:s')) : null;
         $left = $start ? (int) round(($start->getTimestamp() - self::localNow()->getTimestamp()) / 60) : null;
         $when = $left === null ? '' : ($left > 120 ? 'بعد 24 ساعة' : ($left > 5 ? 'بعد ساعة' : 'الآن'));
-        Push::send($task->memberIds(), 'اقترب موعد', implode(' · ', array_filter([$task->title, $when, (string) $task->event_label])), ['task_id' => $task->id]);
+        Push::send($task->memberIds(), 'اقترب موعد', implode(' · ', array_filter([Str::limit($task->title, 90), $when, (string) $task->event_label])), ['task_id' => $task->id]);
         if ($start) {
             $next = \App\Models\Coverage::nextReminder($start, self::localNow());
             if ($next->gt($task->alert_at ?? $next->copy()->subMinute())) {

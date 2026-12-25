@@ -97,6 +97,9 @@ class AlertRules
 
     private static function alert(string $key, string $title, string $heading, string $detail, string $link, string $space): array
     {
+        // A long task's text short, so what comes after it stays in the notification
+        $heading = \Illuminate\Support\Str::limit($heading, 90);
+
         return compact('key', 'title', 'heading', 'detail', 'link', 'space');
     }
 
