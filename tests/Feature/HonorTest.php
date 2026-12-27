@@ -5,7 +5,6 @@ namespace Tests\Feature;
 use App\Models\Honor;
 use App\Models\Role;
 use App\Models\User;
-use App\Services\Alerts\AlertPusher;
 use App\Services\Leaders;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
@@ -19,7 +18,7 @@ class HonorTest extends TestCase
 
     private const OUTSIDE = [
         'kind' => 'loyalty', 'is_member' => false, 'name' => ' مؤسسة النور ', 'contribution' => 'عتاد',
-        'appreciation' => 'درع', 'honored_on' => '2026-12-20',
+        'appreciation' => 'درع',
     ];
 
     private function as(array $honors): User
@@ -39,13 +38,13 @@ class HonorTest extends TestCase
         $member->forceFill(['first_name' => 'سمير', 'last_name' => 'بلقاسم'])->save();
 
         $this->postJson('/api/honors/create', [])->assertStatus(422)
-            ->assertJsonValidationErrors(['kind', 'is_member', 'contribution', 'appreciation', 'honored_on']);
+            ->assertJsonValidationErrors(['kind', 'is_member', 'contribution', 'appreciation']);
         $this->postJson('/api/honors/create', ['name' => ''] + self::OUTSIDE)->assertStatus(422)->assertJsonValidationErrors('name');
         $this->postJson('/api/honors/create', ['is_member' => true] + self::OUTSIDE)->assertStatus(422)->assertJsonValidationErrors('member_id');
 
         $this->postJson('/api/honors/create', self::OUTSIDE)->assertCreated()
-            ->assertJsonPath('data.name', 'مؤسسة النور')->assertJsonPath('data.is_member', false)->assertJsonPath('data.date', '2026-12-20');
-        $id = $this->postJson('/api/honors/create', ['is_member' => true, 'member_id' => $member->id, 'kind' => 'motivation', 'honored_on' => '2026-12-21'] + self::OUTSIDE)
+            ->assertJsonPath('data.name', 'مؤسسة النور')->assertJsonPath('data.is_member', false)->assertJsonMissingPath('data.date');
+        $id = $this->postJson('/api/honors/create', ['is_member' => true, 'member_id' => $member->id, 'kind' => 'motivation'] + self::OUTSIDE)
             ->assertCreated()->assertJsonPath('data.name', 'سمير بلقاسم')->json('data.id');
         $this->getJson('/api/honors/options')->assertOk()->assertJsonFragment(['id' => $member->id, 'name' => 'سمير بلقاسم']);
 
@@ -81,24 +80,5 @@ class HonorTest extends TestCase
         Sanctum::actingAs($me->fresh());
         $this->postJson('/api/honors/delete', ['ids' => [$late]])->assertOk();
         $this->assertSame(0, Honor::count());
-    }
-
-    public function test_it_is_recalled_the_day_before(): void
-    {
-        $me = $this->as(self::ALL);
-        $id = $this->postJson('/api/honors/create', self::OUTSIDE)->assertCreated()->json('data.id');
-        $keys = fn (User $u) => array_column(AlertPusher::alerts($u, ['honors']), 'key');
-
-        $this->travelTo('2026-12-18 10:00:00');
-        $this->assertSame([], $keys($me));
-        $this->travelTo('2026-12-19 06:30:00');
-        $this->assertSame([], $keys($me));
-        $this->travelTo('2026-12-19 08:30:00');
-        $this->assertSame(["honor:soon:{$id}:2026-12-20"], $keys($me));
-        $this->assertSame([], $keys($this->as([])));
-
-        // Not to the one honoured
-        Honor::find($id)->update(['is_member' => true, 'member_id' => $me->id]);
-        $this->assertSame([], $keys($me));
     }
 }

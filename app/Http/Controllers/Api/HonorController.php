@@ -11,8 +11,8 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 /**
- * «سجلّ الوفاء والتحفيز»: a member, or a person or an organisation from outside, what they gave, the appreciation
- * they received, and its day. Its rights: view, add, edit, delete.
+ * «سجلّ الوفاء والتحفيز»: a member, or a person or an organisation from outside, what they gave and the appreciation
+ * they received. Its rights: view, add, edit, delete.
  */
 class HonorController extends Controller
 {
@@ -23,7 +23,7 @@ class HonorController extends Controller
         $this->allow($request, 'view');
 
         return response()->json([
-            'data' => Honor::with(self::WITH)->orderByDesc('honored_on')->orderByDesc('id')->get()
+            'data' => Honor::with(self::WITH)->orderByDesc('id')->get()
                 ->map(fn (Honor $h) => $this->present($h, $request->user())),
         ]);
     }
@@ -87,7 +87,6 @@ class HonorController extends Controller
             'name' => [Rule::requiredIf(fn () => !$request->boolean('is_member')), 'nullable', 'string', 'max:255'],
             'contribution' => 'required|string|max:5000',
             'appreciation' => 'required|string|max:255',
-            'honored_on' => 'required|date_format:Y-m-d',
         ], [
             'kind.*' => 'اختر وفاء أو تحفيز',
             'is_member.*' => 'اختر من الداخل أو من الخارج',
@@ -95,7 +94,6 @@ class HonorController extends Controller
             'name.required' => 'اكتب الاسم أو المؤسسة',
             'contribution.required' => 'اكتب ماذا قدّم',
             'appreciation.required' => 'اكتب نوع التقدير',
-            'honored_on.*' => 'اختر تاريخ التكريم',
         ]);
 
         $inside = $request->boolean('is_member');
@@ -108,7 +106,6 @@ class HonorController extends Controller
             'name' => $member ? $member->name : ($inside ? $honor->name : trim($data['name'])),
             'contribution' => trim($data['contribution']),
             'appreciation' => trim($data['appreciation']),
-            'honored_on' => $data['honored_on'],
         ];
     }
 
@@ -120,11 +117,8 @@ class HonorController extends Controller
             'is_member' => $h->is_member,
             'member_id' => $h->member_id,
             'name' => $h->member?->name ?: $h->name,
-            // The signed-in user is the one honoured: not alerted of it before its day
-            'mine' => $h->member_id !== null && (int) $h->member_id === (int) $me->id,
             'contribution' => $h->contribution,
             'appreciation' => $h->appreciation,
-            'date' => $h->honored_on->format('Y-m-d'),
             // Until when it may still be edited or deleted (ms; null: always, a leader)
             'editable_until' => Leaders::editableUntil($me, $h->created_at),
         ];

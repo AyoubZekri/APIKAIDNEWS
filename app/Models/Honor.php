@@ -9,9 +9,9 @@ class Honor extends Model
 {
     public const KINDS = ['loyalty', 'motivation'];
 
-    protected $fillable = ['kind', 'is_member', 'member_id', 'name', 'contribution', 'appreciation', 'honored_on', 'created_by'];
+    protected $fillable = ['kind', 'is_member', 'member_id', 'name', 'contribution', 'appreciation', 'created_by'];
 
-    protected $casts = ['is_member' => 'boolean', 'honored_on' => 'date:Y-m-d'];
+    protected $casts = ['is_member' => 'boolean'];
 
     /** The member honoured (null: from outside, or deleted since) */
     public function member()
