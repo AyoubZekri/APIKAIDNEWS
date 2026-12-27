@@ -165,6 +165,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/bag/create', [\App\Http\Controllers\Api\BagController::class, 'store']);
     Route::post('/bag/update', [\App\Http\Controllers\Api\BagController::class, 'update']);
     Route::post('/bag/delete', [\App\Http\Controllers\Api\BagController::class, 'destroy']);
+    // «سجلّ الوفاء والتحفيز»
+    Route::get('/honors', [\App\Http\Controllers\Api\HonorController::class, 'index']);
+    Route::get('/honors/options', [\App\Http\Controllers\Api\HonorController::class, 'options']);
+    Route::post('/honors/create', [\App\Http\Controllers\Api\HonorController::class, 'store']);
+    Route::post('/honors/update', [\App\Http\Controllers\Api\HonorController::class, 'update']);
+    Route::post('/honors/delete', [\App\Http\Controllers\Api\HonorController::class, 'destroy']);
 
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);

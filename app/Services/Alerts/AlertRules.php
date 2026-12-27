@@ -120,6 +120,23 @@ class AlertRules
         return $out;
     }
 
+    // ── «سجلّ الوفاء والتحفيز»: an honour is recalled the day before, in the morning (not to the one honoured) ──
+
+    public function honors(array $honors): array
+    {
+        $out = [];
+        foreach ($honors as $h) {
+            if (!empty($h['mine']) || $this->now->hour < self::DAY_HOUR || $this->daysTo($h['date'] ?? null) !== 1) {
+                continue;
+            }
+            $kind = ($h['kind'] ?? '') === 'motivation' ? 'تحفيز' : 'وفاء';
+            $out[] = self::alert("honor:soon:{$h['id']}:{$h['date']}", 'تكريم غداً', (string) ($h['name'] ?? ''),
+                self::join([$kind, self::clip($h['appreciation'] ?? '')]), "/honors?honor={$h['id']}", 'management');
+        }
+
+        return $out;
+    }
+
     // ── Tasks (what the clock brings: late, deadline near; the management's too) ──
 
     private static function taskOpen(array $t): bool
