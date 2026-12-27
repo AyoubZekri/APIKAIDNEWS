@@ -157,8 +157,8 @@ class UserController extends Controller
     }
 
     /**
-     * A user's own permissions, in place of their role's (null: back to the role's). Nobody changes their own, except
-     * «القائد»: theirs are theirs to set (even without the roles' right).
+     * A user's own permissions, in place of their role's (null: back to the role's). One's own too, with
+     * the roles' right, which they keep (or they could not come back); «القائد»: always, even without it.
      */
     public function permissions(Request $request)
     {
@@ -169,11 +169,11 @@ class UserController extends Controller
         if (!$leaderSelf && !RolePermissions::can($actor, 'usersAndRoles', 'editRoles')) {
             return response()->json(['message' => 'ليست لديك صلاحية تعديل الأدوار'], 403);
         }
-        if ($self && !$leaderSelf) {
-            return response()->json(['message' => 'لا يمكنك تغيير صلاحياتك بنفسك'], 422);
-        }
         $user = User::findOrFail($data['id']);
         $user->permissions = $data['permissions'] ?? null;
+        if ($self && !$leaderSelf && !(RolePermissions::can($user, 'usersAndRoles', 'editRoles') && RolePermissions::canAny($user, RolePermissions::SEE_ROLES))) {
+            return response()->json(['message' => 'لا يمكنك نزع صلاحية تعديل الأدوار من نفسك'], 422);
+        }
         $user->save();
 
         return response()->json(['message' => 'تم الحفظ', 'permissions' => $user->permissions]);
