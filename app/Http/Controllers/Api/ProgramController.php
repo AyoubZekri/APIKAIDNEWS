@@ -48,7 +48,8 @@ class ProgramController extends Controller
             ->when(!$all, fn ($q) => $q->whereKey($me->id))
             // A leader's row: theirs alone
             ->whereNotIn('id', Leaders::hiddenFor($me))
-            ->orderBy('id')
+            // As arranged on the page; the ones never placed last
+            ->orderByRaw('program_order is null')->orderBy('program_order')->orderBy('id')
             ->get(['id', 'first_name', 'last_name', 'position', 'photo']);
 
         return response()->json([
@@ -70,6 +71,32 @@ class ProgramController extends Controller
                 ->where('from_date', '<=', $to->toDateString())->where('to_date', '>=', $from->toDateString())
                 ->get()->map(fn (ProgramSeason $s) => self::presentSeason($s) + ['slots' => $this->slots($s->template_id)]),
         ]);
+    }
+
+    /**
+     * The members' order down the grid's side, the same for everyone. The members this one does not see (a leader)
+     * keep their place.
+     */
+    public function orderMembers(Request $request)
+    {
+        $this->allow($request, 'view');
+        $this->allow($request, 'edit');
+        $asked = $request->validate(['ids' => 'required|array|min:1|max:1000', 'ids.*' => 'integer|distinct'])['ids'];
+        DB::transaction(function () use ($asked, $request) {
+            $now = DB::table('users')->orderByRaw('program_order is null')->orderBy('program_order')->orderBy('id')
+                ->lockForUpdate()->pluck('program_order', 'id');
+            $current = $now->keys()->all();
+            $moved = array_values(array_diff(array_intersect($asked, $current), Leaders::hiddenFor($request->user())));
+            $next = $moved;
+            foreach ($current as $i => $id) {
+                $id = in_array($id, $moved, true) ? array_shift($next) : $id;
+                if ($now[$id] !== $i + 1) {
+                    DB::table('users')->where('id', $id)->update(['program_order' => $i + 1]);
+                }
+            }
+        });
+
+        return response()->json(['message' => 'تم الترتيب']);
     }
 
     /** One's own activities of a day (the publishing reminders) */

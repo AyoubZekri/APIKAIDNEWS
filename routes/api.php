@@ -30,6 +30,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/program/entries/create', [ProgramController::class, 'storeEntry']);
     Route::post('/program/entries/update', [ProgramController::class, 'updateEntry']);
     Route::post('/program/entries/delete', [ProgramController::class, 'destroyEntry']);
+    Route::post('/program/members/order', [ProgramController::class, 'orderMembers']);
     Route::post('/program/slots', [ProgramController::class, 'saveSlots']);
     Route::post('/program/parked/restore', [ProgramController::class, 'restoreParked']);
     Route::post('/program/parked/delete', [ProgramController::class, 'discardParked']);
