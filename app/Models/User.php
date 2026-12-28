@@ -42,6 +42,7 @@ class User extends Authenticatable
         'remember_token',
         // The phone's Firebase token: never sent in an answer
         'fcm_token',
+        'reception_sound',
     ];
 
     /** The full name, sent with every user */

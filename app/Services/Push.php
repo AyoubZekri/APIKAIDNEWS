@@ -17,6 +17,9 @@ class Push
 {
     private const SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
 
+    /** The reception's notifications: a visitor, a member's answer */
+    private const RECEPTION = ['visit', 'visit_answer'];
+
     /** Send at once, not after the answer (the alerts' run, already after it) */
     public static bool $immediate = false;
 
@@ -32,15 +35,17 @@ class Push
         if ($ids->isEmpty() || !self::credentials()) {
             return;
         }
-        $tokens = User::whereIn('id', $ids)->whereNotNull('fcm_token')->where('fcm_token', '!=', '')->pluck('fcm_token', 'id');
-        if ($tokens->isEmpty()) {
+        $phones = User::whereIn('id', $ids)->whereNotNull('fcm_token')->where('fcm_token', '!=', '')->get();
+        if ($phones->isEmpty()) {
             return;
         }
         $body = mb_strlen($body) > 160 ? mb_substr($body, 0, 157) . '…' : $body;
 
-        $send = function () use ($tokens, $title, $body, $data) {
-            foreach ($tokens as $userId => $token) {
-                self::deliver((int) $userId, $token, $title, $body, $data);
+        $send = function () use ($phones, $title, $body, $data) {
+            foreach ($phones as $user) {
+                // The reception's own siren, for a phone whose app has it (an older one: the usual sound)
+                $siren = in_array($data['type'] ?? '', self::RECEPTION, true) && $user->reception_sound;
+                self::deliver((int) $user->id, $user->fcm_token, $title, $body, $data, $siren ? 'kaid_reception' : 'kaid_alerts');
             }
         };
         // A command (the scheduler), or the alerts' run, sends at once; a request after its answer
@@ -72,7 +77,7 @@ class Push
         return implode("\n", [...$lines, 'جواب FCM: ' . ($response ? $response->status() . ' ' . $response->body() : 'لا جواب')]);
     }
 
-    private static function deliver(int $userId, string $token, string $title, string $body, array $data): ?\Illuminate\Http\Client\Response
+    private static function deliver(int $userId, string $token, string $title, string $body, array $data, string $channel = 'kaid_alerts'): ?\Illuminate\Http\Client\Response
     {
         try {
             $key = self::credentials();
@@ -95,7 +100,7 @@ class Push
                         // Shown at the top of the screen (heads-up), with the app's own sound (res/raw/kaid_alert: some
                         // phones play none with their default one), on the lock screen too
                         'notification' => [
-                            'channel_id' => 'kaid_alerts', 'sound' => 'kaid_alert', 'color' => '#EF4444', 'icon' => 'ic_stat_notify',
+                            'channel_id' => $channel, 'sound' => $channel === 'kaid_reception' ? 'kaid_reception' : 'kaid_alert', 'color' => '#EF4444', 'icon' => 'ic_stat_notify',
                             'notification_priority' => 'PRIORITY_HIGH', 'visibility' => 'PUBLIC', 'default_vibrate_timings' => true,
                         ],
                     ],
