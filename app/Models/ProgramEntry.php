@@ -11,12 +11,15 @@ use Illuminate\Database\Eloquent\Model;
 class ProgramEntry extends Model
 {
     /**
-     * other: an activity named by its title only (the add window asks only for it) — the others (shoot تصوير · edit
-     * مونتاج · publish نشر · host تقديم · reply رد · prep تحضير / تدريب) kept for the activities written before
+     * The activity's type, chosen in the add window (as the presentation's program and its notes); other: none (an
+     * activity named by its title only)
      */
-    public const TYPES = ['other', 'shoot', 'edit', 'publish', 'host', 'reply', 'prep'];
-
-    public const TYPE_LABELS = ['other' => 'نشاط', 'shoot' => 'تصوير', 'edit' => 'مونتاج', 'publish' => 'نشر', 'host' => 'تقديم', 'reply' => 'رد على الرسائل والتعليقات', 'prep' => 'تحضير وتدريب'];
+    public const TYPE_LABELS = [
+        'other' => 'نشاط', 'shoot' => 'تصوير', 'edit' => 'مونتاج', 'publish' => 'نشر', 'host' => 'تقديم',
+        'reply' => 'رد على الرسائل', 'prep' => 'تحضير', 'training' => 'تدريب', 'writing' => 'معالجة وتحرير',
+        'record' => 'تسجيل', 'coverage' => 'تغطية', 'guest' => 'استضافة', 'promo' => 'فيديو إعلاني',
+        'gear' => 'متابعة العتاد', 'briefing' => 'Briefing', 'debriefing' => 'Debriefing', 'makeup' => 'وقت بديل',
+    ];
 
     protected $fillable = ['template_id', 'season_id', 'date', 'until', 'user_id', 'slot_id', 'span', 'type', 'title', 'alert_offset', 'nature', 'task_id', 'created_by'];
 
@@ -76,13 +79,18 @@ class ProgramEntry extends Model
             && (!$this->until || $d <= $this->until->toDateString());
     }
 
-    /** What it is called: its title (an old typed one: its type, then its title, «تصوير · الموجز») */
+    /** What it is called: its type, then its title («تصوير · الموجز») */
     public function name(): string
     {
         if ($this->type === 'other' || !isset(self::TYPE_LABELS[$this->type])) {
             return $this->title ?: self::TYPE_LABELS['other'];
         }
         $type = self::TYPE_LABELS[$this->type];
+
+        // «تصوير الموجز»: its type already said
+        if ($this->title && str_starts_with($this->title, $type)) {
+            return $this->title;
+        }
 
         return $this->title ? "{$type} · {$this->title}" : $type;
     }

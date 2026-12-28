@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\ProgramEntry;
 use App\Models\ProgramSlot;
 use App\Models\Role;
 use App\Models\User;
@@ -57,5 +58,30 @@ class ProgramGridTest extends TestCase
             ->assertCreated()->assertJsonPath('data.span', 3)->json('data.id');
         $this->postJson('/api/program/entries/update', ['id' => $id, 'occurrence' => '2027-01-02', 'user_id' => $member->id, 'slot_id' => $slots[1], 'span' => 2])
             ->assertOk()->assertJsonPath('data.user_id', $member->id)->assertJsonPath('data.span', 2)->assertJsonPath('data.slot_id', $slots[1]);
+    }
+
+    public function test_an_activity_has_its_type(): void
+    {
+        $me = $this->as(['view' => true, 'add' => true, 'edit' => true]);
+        $slot = ProgramSlot::whereNull('template_id')->orderBy('position')->value('id');
+        $new = ['date' => '2027-01-02', 'user_id' => $me->id, 'slot_id' => $slot];
+        foreach (array_keys(ProgramEntry::TYPE_LABELS) as $type) {
+            $this->postJson('/api/program/entries/create', $new + ['title' => 'الموجز', 'type' => $type])->assertCreated()->assertJsonPath('data.type', $type);
+        }
+        $this->postJson('/api/program/entries/create', $new + ['title' => 'الموجز', 'type' => 'unknown'])->assertStatus(422);
+
+        // Its title is optional: named by its type; neither one: refused
+        $id = $this->postJson('/api/program/entries/create', $new + ['title' => '', 'type' => 'publish'])->assertCreated()->assertJsonPath('data.title', null)->json('data.id');
+        $this->assertSame('نشر', ProgramEntry::find($id)->name());
+        $this->postJson('/api/program/entries/update', ['id' => $id, 'title' => 'الأخبار'])->assertOk()->assertJsonPath('data.title', 'الأخبار');
+        $this->postJson('/api/program/entries/update', ['id' => $id, 'title' => null])->assertOk()->assertJsonPath('data.title', null);
+        $this->postJson('/api/program/entries/create', $new)->assertStatus(422);
+
+        // Changed; left as it is when not sent
+        $id = $this->postJson('/api/program/entries/create', $new + ['title' => 'الموجز'])->assertJsonPath('data.type', 'other')->json('data.id');
+        $this->postJson('/api/program/entries/update', ['id' => $id, 'type' => 'shoot'])->assertOk()->assertJsonPath('data.type', 'shoot');
+        $this->postJson('/api/program/entries/update', ['id' => $id, 'title' => 'الحصاد'])->assertOk()->assertJsonPath('data.type', 'shoot');
+        $this->assertSame('تصوير · الحصاد', ProgramEntry::find($id)->name());
+        $this->assertSame('تصوير الموجز', (new ProgramEntry(['type' => 'shoot', 'title' => 'تصوير الموجز']))->name());
     }
 }

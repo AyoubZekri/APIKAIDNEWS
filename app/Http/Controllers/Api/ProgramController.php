@@ -410,16 +410,17 @@ class ProgramController extends Controller
             'user_id' => "{$req}|integer|exists:users,id",
             'slot_id' => "{$req}|integer|exists:program_slots,id",
             'span' => 'sometimes|integer|min:1|max:24',
-            // The add window asks only for the title (its type: «other»)
-            'type' => 'sometimes|in:' . implode(',', ProgramEntry::TYPES),
-            'title' => "{$req}|string|max:150",
+            // Not sent: «other» (no type)
+            'type' => 'sometimes|in:' . implode(',', array_keys(ProgramEntry::TYPE_LABELS)),
+            // Optional: named by its type then
+            'title' => ($editing ? 'sometimes' : 'required_without:type') . '|nullable|string|max:150',
             // Its task: the alert (minutes from the activity's start, up to a month before) and its nature
             'alert_offset' => 'sometimes|integer|between:-43200,1440',
             'nature' => 'sometimes|in:internal,external,call',
         ], [
             'user_id.required' => 'اختر العضو',
             'slot_id.required' => 'اختر الفترة',
-            'title.required' => 'اكتب عنوان النشاط',
+            'title.required_without' => 'اكتب عنوان النشاط',
         ]);
     }
 
