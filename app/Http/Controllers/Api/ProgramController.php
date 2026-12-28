@@ -9,6 +9,7 @@ use App\Models\ProgramParked;
 use App\Models\ProgramSeason;
 use App\Models\ProgramTemplate;
 use App\Models\ProgramSlot;
+use App\Models\Task;
 use App\Models\User;
 use App\Services\Leaders;
 use App\Services\ProgramTasks;
@@ -97,6 +98,48 @@ class ProgramController extends Controller
         });
 
         return response()->json(['message' => 'تم الترتيب']);
+    }
+
+    /**
+     * What a member did in the program, by the activities' type: their activities' tasks done, out of those whose time
+     * has come (a cancelled or deleted one is not counted). «from» / «to»: the days counted (none: always).
+     */
+    public function services(Request $request)
+    {
+        $data = $request->validate([
+            'user_id' => 'required|integer|exists:users,id',
+            'from' => 'nullable|date_format:Y-m-d',
+            'to' => 'nullable|date_format:Y-m-d',
+        ]);
+        $me = $request->user();
+        $id = (int) $data['user_id'];
+        if ($id !== (int) $me->id) {
+            $this->allow($request, 'view');
+        }
+        abort_if(in_array($id, Leaders::hiddenFor($me), true), 404);
+
+        $tasks = Task::where('source_ref', 'like', 'program:%')->where('is_template', false)
+            ->where(fn ($q) => $q->where('assignee_id', $id)->orWhereHas('members', fn ($m) => $m->where('users.id', $id)))
+            ->where('status', '!=', 'cancelled')
+            ->where(fn ($q) => $q->where('status', 'done')->orWhere('due_at', '<=', TaskSchedule::localNow()->format('Y-m-d H:i:s')))
+            ->when($data['from'] ?? null, fn ($q, $d) => $q->where('due_at', '>=', "{$d} 00:00:00"))
+            ->when($data['to'] ?? null, fn ($q, $d) => $q->where('due_at', '<=', "{$d} 23:59:59"))
+            ->get(['id', 'title', 'status', 'source_ref']);
+        $entryOf = fn (Task $t) => (int) substr($t->source_ref, strlen('program:'));
+        $types = ProgramEntry::whereIn('id', $tasks->map($entryOf)->unique())->pluck('type', 'id');
+
+        $counts = [];
+        foreach ($tasks as $t) {
+            // Its activity since deleted: the type its task is named by
+            $type = $types[$entryOf($t)] ?? ProgramEntry::typeOfName($t->title);
+            $counts[$type] ??= ['type' => $type, 'done' => 0, 'total' => 0];
+            $counts[$type]['total']++;
+            $counts[$type]['done'] += $t->status === 'done' ? 1 : 0;
+        }
+        // The most done first; the ones without a type last
+        usort($counts, fn ($a, $b) => [$a['type'] === 'other', $b['done'], $b['total']] <=> [$b['type'] === 'other', $a['done'], $a['total']]);
+
+        return response()->json(['done' => array_sum(array_column($counts, 'done')), 'total' => $tasks->count(), 'types' => $counts]);
     }
 
     /** One's own activities of a day (the publishing reminders) */

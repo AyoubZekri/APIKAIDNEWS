@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\ProgramEntry;
 use App\Models\ProgramSlot;
 use App\Models\Role;
+use App\Models\Task;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
@@ -83,5 +84,46 @@ class ProgramGridTest extends TestCase
         $this->postJson('/api/program/entries/update', ['id' => $id, 'title' => 'الحصاد'])->assertOk()->assertJsonPath('data.type', 'shoot');
         $this->assertSame('تصوير · الحصاد', ProgramEntry::find($id)->name());
         $this->assertSame('تصوير الموجز', (new ProgramEntry(['type' => 'shoot', 'title' => 'تصوير الموجز']))->name());
+    }
+
+    public function test_what_a_member_did_by_type(): void
+    {
+        $member = User::factory()->create();
+        $me = $this->as(['view' => true, 'add' => true, 'delete' => true]);
+        $slot = ProgramSlot::whereNull('template_id')->orderBy('position')->value('id');
+        $entry = fn (string $type) => ProgramEntry::create(['date' => '2026-01-03', 'user_id' => $member->id, 'slot_id' => $slot, 'span' => 1, 'type' => $type, 'title' => 'الموجز']);
+        $task = fn (ProgramEntry $e, string $day, string $status) => Task::create([
+            'title' => $e->name(), 'kind' => 'scheduled', 'nature' => 'internal', 'assignee_id' => $member->id, 'created_by' => $me->id,
+            'source_ref' => 'program:' . $e->id, 'due_at' => "{$day} 10:00:00", 'status' => $status,
+        ]);
+        [$shoot, $edit, $other] = [$entry('shoot'), $entry('edit'), $entry('other')];
+        $task($shoot, '2026-01-03', 'done');
+        $task($shoot, '2026-01-10', 'done');
+        $task($shoot, '2026-02-07', 'new');
+        $task($shoot, '2026-02-14', 'cancelled');
+        $task($shoot, '2099-01-03', 'new');
+        $task($shoot, '2026-02-21', 'done')->delete();
+        $task($edit, '2026-01-03', 'done');
+        $task($other, '2026-01-03', 'done');
+        // Not from the program: not counted
+        Task::create(['title' => 'x', 'kind' => 'normal', 'nature' => 'internal', 'assignee_id' => $member->id, 'created_by' => $me->id, 'status' => 'done']);
+
+        $url = '/api/program/members/services?user_id=' . $member->id;
+        $all = ['done' => 4, 'total' => 5, 'types' => [
+            ['type' => 'shoot', 'done' => 2, 'total' => 3], ['type' => 'edit', 'done' => 1, 'total' => 1], ['type' => 'other', 'done' => 1, 'total' => 1],
+        ]];
+        $this->getJson($url)->assertOk()->assertExactJson($all);
+        $this->getJson($url . '&from=2026-02-01&to=2026-02-28')->assertOk()->assertExactJson(['done' => 0, 'total' => 1, 'types' => [['type' => 'shoot', 'done' => 0, 'total' => 1]]]);
+        // The activity deleted: what was done stays
+        $shoot->delete();
+        $this->getJson($url)->assertOk()->assertExactJson($all);
+
+        // A leader's: theirs alone; without the program's permission: one's own only
+        $member->forceFill(['position' => 'القائد'])->save();
+        $this->getJson($url)->assertNotFound();
+        $member->forceFill(['position' => null])->save();
+        $me = $this->as([]);
+        $this->getJson($url)->assertForbidden();
+        $this->getJson('/api/program/members/services?user_id=' . $me->id)->assertOk()->assertExactJson(['done' => 0, 'total' => 0, 'types' => []]);
     }
 }

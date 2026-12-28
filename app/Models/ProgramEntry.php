@@ -79,6 +79,18 @@ class ProgramEntry extends Model
             && (!$this->until || $d <= $this->until->toDateString());
     }
 
+    /** The type a name begins with (see name()), or «other» */
+    public static function typeOfName(?string $name): string
+    {
+        foreach (self::TYPE_LABELS as $type => $label) {
+            if ($type !== 'other' && ($name === $label || str_starts_with((string) $name, "{$label} "))) {
+                return $type;
+            }
+        }
+
+        return 'other';
+    }
+
     /** What it is called: its type, then its title («تصوير · الموجز») */
     public function name(): string
     {
