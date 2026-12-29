@@ -144,6 +144,30 @@ class AlertRules
         return $out;
     }
 
+    // ── «سجلّ الوفاء والتحفيز» at every meeting (for who sees the register): a day before, an hour before, then during it ──
+
+    /** @param array $meetings id, topic, date and time of each */
+    public function honorMeetings(array $meetings): array
+    {
+        $out = [];
+        foreach ($meetings as $m) {
+            $start = $this->at(($m['date'] ?? '') . ' ' . ($m['time'] ?? ''));
+            $left = $start ? $start->getTimestamp() - $this->now->getTimestamp() : INF;
+            if ($left > 86400 || $left <= -2 * 3600) {
+                continue;
+            }
+            [$stage, $title, $detail] = match (true) {
+                $left <= 0 => ['live', 'سجلّ الوفاء والتحفيز: الاجتماع جارٍ الآن', 'سجّل التكريمات'],
+                $left <= 3600 => ['hour', 'سجلّ الوفاء والتحفيز: اجتماع ' . $this->countdown($start), 'حضّر التكريمات'],
+                default => ['day', 'سجلّ الوفاء والتحفيز: اجتماع قريب', 'حضّر التكريمات'],
+            };
+            $out[] = self::alert("honor:{$stage}:{$m['id']}:{$start->format('Y-m-d H:i')}", $title, $m['topic'] ?? 'اجتماع',
+                self::join([self::when($start), $detail]), '/honors', 'management');
+        }
+
+        return $out;
+    }
+
     // ── Tasks (what the clock brings: late, deadline near; the management's too) ──
 
     private static function taskOpen(array $t): bool

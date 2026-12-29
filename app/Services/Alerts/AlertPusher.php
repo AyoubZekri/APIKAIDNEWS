@@ -155,6 +155,8 @@ class AlertPusher
             // One's own meetings of today and tomorrow
             $safe('meetings', fn () => $r->meetings(Meeting::whereHas('members', fn ($q) => $q->where('users.id', $me))
                 ->whereBetween('date', [now(Meeting::TZ)->toDateString(), now(Meeting::TZ)->addDay()->toDateString()])->get())),
+            // The honours register's reminder, at every meeting one sees
+            $safe('meetings', fn () => $can('honors') ? $r->honorMeetings($list($get('/meetings'), 'data')) : []),
         );
     }
 
