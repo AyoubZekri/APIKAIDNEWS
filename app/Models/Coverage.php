@@ -39,10 +39,11 @@ class Coverage extends Model
     /** Its state: none (to come), in progress («طور الإنجاز»), done («تمّت») or cancelled («أُلغيت»); done_at / done_by: when and who set it */
     public const STATES = ['in_progress', 'done', 'cancelled'];
 
-    protected $fillable = ['title', 'date', 'user_id', 'slot_id', 'poster_path', 'status', 'done_at', 'done_by', 'note', 'task_id', 'created_by'];
+    protected $fillable = ['title', 'date', 'user_id', 'slot_id', 'span', 'poster_path', 'status', 'done_at', 'done_by', 'note', 'task_id', 'created_by'];
 
     protected $casts = [
         'date' => 'date',
+        'span' => 'integer',
         'done_at' => 'datetime',
     ];
 

@@ -80,8 +80,9 @@ class ProgramController extends Controller
      */
     public function orderMembers(Request $request)
     {
-        $this->allow($request, 'view');
-        $this->allow($request, 'edit');
+        // From either grid: «الشبكة البرامجية» or «التغطيات»
+        $may = fn (string $grid) => RolePermissions::can($request->user(), $grid, 'view') && RolePermissions::can($request->user(), $grid, 'edit');
+        abort_unless($may('program') || $may('coverages'), 403, 'ليست لديك صلاحية');
         $asked = $request->validate(['ids' => 'required|array|min:1|max:1000', 'ids.*' => 'integer|distinct'])['ids'];
         DB::transaction(function () use ($asked, $request) {
             $now = DB::table('users')->orderByRaw('program_order is null')->orderBy('program_order')->orderBy('id')

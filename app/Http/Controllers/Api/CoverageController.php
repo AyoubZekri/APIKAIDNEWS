@@ -23,6 +23,9 @@ use Illuminate\Support\Carbon;
  */
 class CoverageController extends Controller
 {
+    /** The program's slots, read once (a coverage over several of them) */
+    private $allSlots = null;
+
     /**
      * The days asked (a month's week, at most two months): the slots, the members, the coverages. Everyone may open
      * it: without «view», only the coverages one is given (and one's own row).
@@ -46,7 +49,8 @@ class CoverageController extends Controller
             'members' => User::where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
                 ->whereNotIn('id', Leaders::hiddenFor($me))
                 ->when(!$all, fn ($q) => $q->whereKey($me->id))
-                ->orderBy('id')
+                // As arranged in «الشبكة البرامجية» (the same order here); the ones never placed last
+                ->orderByRaw('program_order is null')->orderBy('program_order')->orderBy('id')
                 ->get(['id', 'first_name', 'last_name', 'position', 'photo'])
                 ->map(fn (User $u) => ['id' => $u->id, 'name' => $u->name, 'position' => $u->position, 'photo' => $u->photo]),
             'data' => Coverage::with(['slot', 'doneBy:id,first_name,last_name', 'task:id,status'])
@@ -67,6 +71,7 @@ class CoverageController extends Controller
             'date' => $data['date'],
             'user_id' => $data['user_id'],
             'slot_id' => $data['slot_id'],
+            'span' => $data['span'] ?? 1,
             'created_by' => $request->user()->id,
         ]);
         if ($request->hasFile('poster')) {
@@ -88,7 +93,7 @@ class CoverageController extends Controller
         // Anyone but a leader: only in the ten minutes after it was added
         Leaders::guardEdit($request->user(), $coverage->created_at);
         $data = $this->validated($request, $coverage);
-        $coverage->update(array_intersect_key($data, array_flip(['title', 'date', 'user_id', 'slot_id'])));
+        $coverage->update(array_intersect_key($data, array_flip(['title', 'date', 'user_id', 'slot_id', 'span'])));
         if ($request->hasFile('poster')) {
             $this->drop($coverage->poster_path);
             $coverage->update(['poster_path' => $this->keep($request->file('poster'), $coverage)]);
@@ -154,6 +159,8 @@ class CoverageController extends Controller
             'date' => "{$need}|date_format:Y-m-d",
             'user_id' => "{$need}|integer|exists:users,id",
             'slot_id' => "{$need}|integer|in:" . implode(',', $slotIds ?: [0]),
+            // How many slots it covers, from its own on
+            'span' => 'sometimes|integer|min:1|max:24',
             // A picture or a file (its announcement)
             'poster' => 'nullable|file|mimes:jpg,jpeg,png,webp,gif,pdf,doc,docx,xls,xlsx,ppt,pptx,txt|max:20480',
         ], [
@@ -171,13 +178,19 @@ class CoverageController extends Controller
         return ProgramSlot::ofGroup(null);
     }
 
-    /** Its start (its slot's) and end on its day */
+    /** Its start (its first slot's) and its end (its last slot's) on its day */
     private function times(Coverage $c): array
     {
         $d = $c->date->toDateString();
         $slot = $c->slot ?? $this->slots()->first();
+        $last = $slot;
+        if ($slot && ($c->span ?? 1) > 1) {
+            $slots = $this->allSlots ??= $this->slots()->values();
+            $i = $slots->search(fn (ProgramSlot $s) => $s->id === $slot->id);
+            $last = $i === false ? $slot : $slots[min($i + $c->span - 1, $slots->count() - 1)];
+        }
 
-        return [Carbon::parse("{$d} " . ($slot?->start_time ?? '00:00')), Carbon::parse("{$d} " . ($slot?->end_time ?? '23:59'))];
+        return [Carbon::parse("{$d} " . ($slot?->start_time ?? '00:00')), Carbon::parse("{$d} " . ($last?->end_time ?? '23:59'))];
     }
 
     /**
@@ -268,6 +281,7 @@ class CoverageController extends Controller
             'date' => $c->date->toDateString(),
             'user_id' => $c->user_id,
             'slot_id' => $c->slot_id,
+            'span' => $c->span ?? 1,
             'from' => $start->format('H:i'),
             'to' => $end->format('H:i'),
             'poster' => $c->poster_path,
