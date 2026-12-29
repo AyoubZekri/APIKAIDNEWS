@@ -120,6 +120,30 @@ class AlertRules
         return $out;
     }
 
+    // ── Meetings: a day before, then an hour before (the invitation itself is sent when it is added) ──
+
+    /** @param iterable<\App\Models\Meeting> $meetings the ones this user is in */
+    public function meetings(iterable $meetings): array
+    {
+        $out = [];
+        foreach ($meetings as $m) {
+            $start = $m->startsAt();
+            $left = $start->getTimestamp() - $this->now->getTimestamp();
+            if ($left <= 0 || $left > 86400) {
+                continue;
+            }
+            $when = $m->whenText();
+            if ($left <= 3600) {
+                $out[] = self::alert("meet:hour:{$m->id}:{$when}", 'اجتماع ' . $this->countdown($start), $m->topic, $when, '/meetings', 'personal');
+            } elseif ($start->getTimestamp() - $m->updated_at->getTimestamp() > 86400) {
+                // Added (or moved) less than a day before: its members were just told
+                $out[] = self::alert("meet:day:{$m->id}:{$when}", 'تذكير باجتماع', $m->topic, $when, '/meetings', 'personal');
+            }
+        }
+
+        return $out;
+    }
+
     // ── Tasks (what the clock brings: late, deadline near; the management's too) ──
 
     private static function taskOpen(array $t): bool

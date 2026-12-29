@@ -146,6 +146,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // «الغيابات»: one's own requests; with «approve» all of them, accepted or refused
     Route::get('/absences', [\App\Http\Controllers\Api\AbsenceController::class, 'index']);
+    Route::get('/absences/alerts', [\App\Http\Controllers\Api\AbsenceController::class, 'alerts']);
     Route::post('/absences/create', [\App\Http\Controllers\Api\AbsenceController::class, 'store']);
     Route::post('/absences/record', [\App\Http\Controllers\Api\AbsenceController::class, 'record']);
     Route::post('/absences/update', [\App\Http\Controllers\Api\AbsenceController::class, 'update']);
@@ -172,6 +173,11 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/honors/create', [\App\Http\Controllers\Api\HonorController::class, 'store']);
     Route::post('/honors/update', [\App\Http\Controllers\Api\HonorController::class, 'update']);
     Route::post('/honors/delete', [\App\Http\Controllers\Api\HonorController::class, 'destroy']);
+    // «الاجتماعات»
+    Route::get('/meetings', [\App\Http\Controllers\Api\MeetingController::class, 'index']);
+    Route::post('/meetings/create', [\App\Http\Controllers\Api\MeetingController::class, 'store']);
+    Route::post('/meetings/update', [\App\Http\Controllers\Api\MeetingController::class, 'update']);
+    Route::post('/meetings/delete', [\App\Http\Controllers\Api\MeetingController::class, 'destroy']);
 
     Route::get('/user', [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);

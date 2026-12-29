@@ -2,6 +2,7 @@
 
 namespace App\Services\Alerts;
 
+use App\Models\Meeting;
 use App\Models\User;
 use App\Services\Push;
 use App\Services\RolePermissions;
@@ -151,6 +152,9 @@ class AlertPusher
             $safe('tasks', fn () => $r->myTasks($list($get('/tasks/mine'), 'data'))),
             $safe('tasks', fn () => $manage && $can('tasks') ? $r->managerTasks($list($get('/tasks'), 'data'), $me, $user->name) : []),
             $safe('equipment', fn () => $can('equipmentOperations') ? $r->equipmentDue($list($get('/equipment-operations/due'), 'data')) : []),
+            // One's own meetings of today and tomorrow
+            $safe('meetings', fn () => $r->meetings(Meeting::whereHas('members', fn ($q) => $q->where('users.id', $me))
+                ->whereBetween('date', [now(Meeting::TZ)->toDateString(), now(Meeting::TZ)->addDay()->toDateString()])->get())),
         );
     }
 

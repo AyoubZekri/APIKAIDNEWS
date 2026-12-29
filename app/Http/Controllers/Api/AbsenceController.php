@@ -42,6 +42,26 @@ class AbsenceController extends Controller
         ]);
     }
 
+    /**
+     * The app's own alerts (its bell and sound): to who answers, the requests still waiting; to a member, the answer to
+     * theirs (three days). The phones' notifications are sent when each happens (store, decide)
+     */
+    public function alerts(Request $request)
+    {
+        $me = $request->user();
+        $line = fn (AbsenceRequest $a) => ['id' => $a->id, 'name' => $a->user?->name ?? '', 'reason' => $a->reason, 'days' => $this->days($a)];
+
+        return response()->json(['data' => [
+            'requests' => RolePermissions::can($me, 'absences', 'approve')
+                ? AbsenceRequest::with('user:id,first_name,last_name')->whereNull('recorded_by')->where('status', 'pending')
+                    ->where('user_id', '!=', $me->id)->latest('id')->limit(50)->get()->map($line)
+                : [],
+            'answers' => AbsenceRequest::with('user:id,first_name,last_name')->whereNull('recorded_by')->where('user_id', $me->id)
+                ->whereIn('status', ['approved', 'rejected'])->where('decided_by', '!=', $me->id)->where('decided_at', '>=', now()->subDays(3))
+                ->latest('decided_at')->get()->map(fn (AbsenceRequest $a) => $line($a) + ['status' => $a->status, 'at' => $a->decided_at->getTimestamp()]),
+        ]]);
+    }
+
     public function store(Request $request)
     {
         $me = $request->user();
